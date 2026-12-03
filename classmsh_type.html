@@ -168,6 +168,10 @@ std::string&#160;</td><td class="memItemRight" valign="bottom"><b>dname</b> = &q
 <tr class="memdesc:af675d03d8fbfe19bbf7e1cdd2a6db639"><td class="mdescLeft">&#160;</td><td class="mdescRight">The connectivity array mapping eNoN,nEl --&gt; nNo.  <br /></td></tr>
 <tr class="memitem:a4eae34247ad01296d1a2a5bce7cf243f" id="r_a4eae34247ad01296d1a2a5bce7cf243f"><td class="memItemLeft" align="right" valign="top"><a class="el" href="class_vector.html">Vector</a>&lt; int &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a4eae34247ad01296d1a2a5bce7cf243f">otnIEN</a></td></tr>
 <tr class="memdesc:a4eae34247ad01296d1a2a5bce7cf243f"><td class="mdescLeft">&#160;</td><td class="mdescRight">gIEN mapper from old to new  <br /></td></tr>
+<tr class="memitem:a9434a881c1ae2c5011ac1e53f4fc703f" id="r_a9434a881c1ae2c5011ac1e53f4fc703f"><td class="memItemLeft" align="right" valign="top">std::vector&lt; int &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a9434a881c1ae2c5011ac1e53f4fc703f">gatherN</a></td></tr>
+<tr class="memdesc:a9434a881c1ae2c5011ac1e53f4fc703f"><td class="mdescLeft">&#160;</td><td class="mdescRight">all_fun::global: local nodes this process sends to master  <br /></td></tr>
+<tr class="memitem:ab91a476746ee4291723f354c24cb47ce" id="r_ab91a476746ee4291723f354c24cb47ce"><td class="memItemLeft" align="right" valign="top">std::vector&lt; int &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#ab91a476746ee4291723f354c24cb47ce">gatherG</a></td></tr>
+<tr class="memdesc:ab91a476746ee4291723f354c24cb47ce"><td class="mdescLeft">&#160;</td><td class="mdescRight">all_fun::global (master only): global node of each gathered value  <br /></td></tr>
 <tr class="memitem:afed7c4978bdd5134780f568a1265c784" id="r_afed7c4978bdd5134780f568a1265c784"><td class="memItemLeft" align="right" valign="top">Array&lt; int &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#afed7c4978bdd5134780f568a1265c784">INN</a></td></tr>
 <tr class="memdesc:afed7c4978bdd5134780f568a1265c784"><td class="mdescLeft">&#160;</td><td class="mdescRight">Local knot pointer (NURBS).  <br /></td></tr>
 <tr class="memitem:a4d18ffccb3e4e381fb65f4de0a7b755a" id="r_a4d18ffccb3e4e381fb65f4de0a7b755a"><td class="memItemLeft" align="right" valign="top"><a class="el" href="class_vector.html">Vector</a>&lt; int &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a4d18ffccb3e4e381fb65f4de0a7b755a">lN</a></td></tr>
@@ -196,6 +200,8 @@ std::string&#160;</td><td class="memItemRight" valign="bottom"><b>dname</b> = &q
 <tr class="memdesc:abd4b3d01290cb3653305009d824cb351"><td class="mdescLeft">&#160;</td><td class="mdescRight">Normal vector to each nodal point (for Shells).  <br /></td></tr>
 <tr class="memitem:a58edf7101b9cc6fe00d96e14e23eca5b" id="r_a58edf7101b9cc6fe00d96e14e23eca5b"><td class="memItemLeft" align="right" valign="top"><a class="el" href="class_fibers.html">Fibers</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a58edf7101b9cc6fe00d96e14e23eca5b">fibers</a></td></tr>
 <tr class="memdesc:a58edf7101b9cc6fe00d96e14e23eca5b"><td class="mdescLeft">&#160;</td><td class="mdescRight">Fiber orientations used for electrophysiology and solid mechanics.  <br /></td></tr>
+<tr class="memitem:a4bc28babff7e5e7235950191b044e74e" id="r_a4bc28babff7e5e7235950191b044e74e"><td class="memItemLeft" align="right" valign="top"><a class="el" href="class_prestrain.html">Prestrain</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a4bc28babff7e5e7235950191b044e74e">prestrain</a></td></tr>
+<tr class="memdesc:a4bc28babff7e5e7235950191b044e74e"><td class="mdescLeft">&#160;</td><td class="mdescRight">Deformation gradient from the unloaded configuration to the mesh.  <br /></td></tr>
 <tr class="memitem:acfa922ac71083771d7c1f58554a0373d" id="r_acfa922ac71083771d7c1f58554a0373d"><td class="memItemLeft" align="right" valign="top"><a class="el" href="class_array3.html">Array3</a>&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#acfa922ac71083771d7c1f58554a0373d">Nx</a></td></tr>
 <tr class="memdesc:acfa922ac71083771d7c1f58554a0373d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Parent shape functions gradient double <a class="el" href="#acfa922ac71083771d7c1f58554a0373d" title="Parent shape functions gradient double Nx(:,:,:).">Nx(:,:,:)</a>.  <br /></td></tr>
 <tr class="memitem:a3bb2df3b406465e8586ec681e9dba36e" id="r_a3bb2df3b406465e8586ec681e9dba36e"><td class="memItemLeft" align="right" valign="top"><a class="el" href="class_array3.html">Array3</a>&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a3bb2df3b406465e8586ec681e9dba36e">Nxx</a></td></tr>
@@ -210,6 +216,8 @@ std::string&#160;</td><td class="memItemRight" valign="bottom"><b>dname</b> = &q
 <tr class="memdesc:a2f1b2b9fbe7a4e13054385b7d710894a"><td class="mdescLeft">&#160;</td><td class="mdescRight">Mesh element adjacency.  <br /></td></tr>
 <tr class="memitem:a3a5db0afbd96be27208a4a49236bf6ca" id="r_a3a5db0afbd96be27208a4a49236bf6ca"><td class="memItemLeft" align="right" valign="top">std::vector&lt; <a class="el" href="classfs_type.html">fsType</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a3a5db0afbd96be27208a4a49236bf6ca">fs</a></td></tr>
 <tr class="memdesc:a3a5db0afbd96be27208a4a49236bf6ca"><td class="mdescLeft">&#160;</td><td class="mdescRight">Function spaces (basis).  <br /></td></tr>
+<tr class="memitem:af203b837a2340e5e48d3772981cc12b6" id="r_af203b837a2340e5e48d3772981cc12b6"><td class="memItemLeft" align="right" valign="top">Array&lt; double &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#af203b837a2340e5e48d3772981cc12b6">pressure_node_weights</a></td></tr>
+<tr class="memdesc:af203b837a2340e5e48d3772981cc12b6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Taylor-Hood pressure basis (fs[1]) evaluated at the element's reference nodes, size (fs[1].eNoN, eNoN); set only when nFs == 2.  <br /></td></tr>
 <tr class="memitem:aec1de46a85638c002dcdb97e0b5743e9" id="r_aec1de46a85638c002dcdb97e0b5743e9"><td class="memItemLeft" align="right" valign="top">std::vector&lt; <a class="el" href="classbs_type.html">bsType</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#aec1de46a85638c002dcdb97e0b5743e9">bs</a></td></tr>
 <tr class="memdesc:aec1de46a85638c002dcdb97e0b5743e9"><td class="mdescLeft">&#160;</td><td class="mdescRight">BSpline in different directions (NURBS).  <br /></td></tr>
 <tr class="memitem:ad17c0b09ecca3e5b954c0fdf6d55ac7d" id="r_ad17c0b09ecca3e5b954c0fdf6d55ac7d"><td class="memItemLeft" align="right" valign="top">std::vector&lt; <a class="el" href="classface_type.html">faceType</a> &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#ad17c0b09ecca3e5b954c0fdf6d55ac7d">fa</a></td></tr>
@@ -415,6 +423,38 @@ std::string&#160;</td><td class="memItemRight" valign="bottom"><b>dname</b> = &q
 </div><div class="memdoc">
 
 <p>Function spaces (basis). </p>
+
+</div>
+</div>
+<a id="ab91a476746ee4291723f354c24cb47ce" name="ab91a476746ee4291723f354c24cb47ce"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ab91a476746ee4291723f354c24cb47ce">&#9670;&#160;</a></span>gatherG</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt;int&gt; mshType::gatherG</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>all_fun::global (master only): global node of each gathered value </p>
+
+</div>
+</div>
+<a id="a9434a881c1ae2c5011ac1e53f4fc703f" name="a9434a881c1ae2c5011ac1e53f4fc703f"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a9434a881c1ae2c5011ac1e53f4fc703f">&#9670;&#160;</a></span>gatherN</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">std::vector&lt;int&gt; mshType::gatherN</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>all_fun::global: local nodes this process sends to master </p>
 
 </div>
 </div>
@@ -895,6 +935,38 @@ std::string&#160;</td><td class="memItemRight" valign="bottom"><b>dname</b> = &q
 </div><div class="memdoc">
 
 <p>RIS: processor ids to change element partitions to. </p>
+
+</div>
+</div>
+<a id="af203b837a2340e5e48d3772981cc12b6" name="af203b837a2340e5e48d3772981cc12b6"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#af203b837a2340e5e48d3772981cc12b6">&#9670;&#160;</a></span>pressure_node_weights</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">Array&lt;double&gt; mshType::pressure_node_weights</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Taylor-Hood pressure basis (fs[1]) evaluated at the element's reference nodes, size (fs[1].eNoN, eNoN); set only when nFs == 2. </p>
+
+</div>
+</div>
+<a id="a4bc28babff7e5e7235950191b044e74e" name="a4bc28babff7e5e7235950191b044e74e"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a4bc28babff7e5e7235950191b044e74e">&#9670;&#160;</a></span>prestrain</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="class_prestrain.html">Prestrain</a> mshType::prestrain</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>Deformation gradient from the unloaded configuration to the mesh. </p>
 
 </div>
 </div>
