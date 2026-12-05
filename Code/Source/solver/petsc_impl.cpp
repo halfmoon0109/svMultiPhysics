@@ -746,6 +746,35 @@ PetscErrorCode petsc_set_bc(const PetscInt cEq, const PetscReal *DirBC, const Pe
     PetscCall(MatZeroRowsColumns(psol[cEq].A, psol[cEq].DirPts, psol[cEq].DirBC, 1.0, x , psol[cEq].b));
 
     PetscCall(VecDestroy(&x)); 
+
+    /*
+        Degrees of freedom that no element contributes to (e.g. the pressure dof of
+        struct nodes in an FSI equation) leave empty rows with a zero diagonal. Put
+        one on the diagonal of those rows so that factorization-based preconditioners
+        (ILU/LU) do not fail with a zero pivot; their right-hand side is zero.
+    */
+    {
+        Vec diag;
+        const PetscScalar *d;
+        PetscInt rstart, rend, nfix = 0, nfix_all = 0;
+        PetscCall(MatCreateVecs(psol[cEq].A, &diag, NULL));
+        PetscCall(MatGetDiagonal(psol[cEq].A, diag));
+        PetscCall(VecGetOwnershipRange(diag, &rstart, &rend));
+        PetscCall(VecGetArrayRead(diag, &d));
+        for (row = rstart; row < rend; row++) {
+            if (d[row - rstart] == 0.0) {
+                PetscCall(MatSetValue(psol[cEq].A, row, row, 1.0, INSERT_VALUES));
+                nfix++;
+            }
+        }
+        PetscCall(VecRestoreArrayRead(diag, &d));
+        PetscCall(VecDestroy(&diag));
+        PetscCallMPI(MPI_Allreduce(&nfix, &nfix_all, 1, MPIU_INT, MPI_SUM, MPI_COMM_WORLD));
+        if (nfix_all > 0) {
+            PetscCall(MatAssemblyBegin(psol[cEq].A, MAT_FINAL_ASSEMBLY));
+            PetscCall(MatAssemblyEnd(psol[cEq].A, MAT_FINAL_ASSEMBLY));
+        }
+    }
     PetscFunctionReturn(PETSC_SUCCESS);
 }
 
