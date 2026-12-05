@@ -40,7 +40,7 @@ def shade(ax):
 
 
 def label_graft(ax):
-    ax.text(2.5, 1.0, "graft", transform=ax.get_xaxis_transform(), ha="center", va="bottom", color=INK2, fontsize=10)
+    ax.text(2.5, 0.93, "graft", transform=ax.get_xaxis_transform(), ha="center", va="top", color=INK2, fontsize=10)
 
 
 summary = {}
@@ -56,7 +56,7 @@ for c in CASES:
     step = far_h - far_g
     tl_h = tl_g = float("nan")
     if abs(step) > 5:
-        m = x < 0; dev = abs(du[m] - far_h) > 0.05 * abs(step); tl_h = -x[m][dev].min()
+        m = (x < 0) & (x > -2.5); dev = abs(du[m] - far_h) > 0.05 * abs(step); tl_h = -x[m][dev].min()
         m = (x > 0) & (x < 2.5); dev = abs(du[m] - far_g) > 0.05 * abs(step); tl_g = x[m][dev].max()
     summary[c] = dict(du_host_um=far_h, du_graft_um=far_g, du_suture_prox_um=sut, du_suture_dist_um=sut2,
                       transition_host_mm=tl_h, transition_graft_mm=tl_g,
@@ -67,6 +67,7 @@ axs[1].annotate("thin-shell model\n(stiff, suture line): 11.0 µm", (0, 11.0), (
                 arrowprops=dict(arrowstyle="-", color=INK2, lw=0.8))
 for ax in axs:
     shade(ax); ax.set_xlabel("axial position from proximal suture line (mm)"); ax.set_ylim(0, None)
+axs[0].set_xlim(-4, 10)
 axs[0].set_ylabel("pulsatile radial displacement, inner wall (µm)")
 axs[0].set_title("Wall motion over the pulse (diastole → systole)")
 axs[1].set_title("Proximal junction, enlarged"); axs[1].set_xlim(-1.5, 1.5)
@@ -117,13 +118,13 @@ fig, axs = plt.subplots(1, 2, figsize=(11, 4.0))
 for c in CASES:
     d = D[c]; w = d["wss"]; x = X[c]
     tawss = w[:, :, 1].mean(0); osi = 0.5 * (1 - abs(w[:, :, 0].mean(0)) / np.maximum(tawss, 1e-30))
-    m = (x > -4.6) & (x < 9.6)                      # drop the inlet / outlet boundary zones
+    m = (x > -4.0) & (x < 9.5)                      # drop the inlet / outlet boundary zones
     axs[0].plot(x[m], tawss[m] / 10, color=COL[c], label=NAME[c]); axs[1].plot(x[m], osi[m], color=COL[c], label=NAME[c])
     s = summary[c]
     for nm, lo, hi in (("junction_prox", -1, 1), ("junction_dist", 4, 6), ("graft_mid", 1.5, 3.5), ("host_prox", -3.5, -1.5)):
         mm = (x >= lo) & (x <= hi)
-        s[f"tawss_{nm}_Pa"] = float(np.trapz(tawss[mm], x[mm]) / (x[mm][-1] - x[mm][0]) / 10)
-        s[f"osi_{nm}"] = float(np.trapz(osi[mm], x[mm]) / (x[mm][-1] - x[mm][0]))
+        s[f"tawss_{nm}_Pa"] = float(np.trapezoid(tawss[mm], x[mm]) / (x[mm][-1] - x[mm][0]) / 10)
+        s[f"osi_{nm}"] = float(np.trapezoid(osi[mm], x[mm]) / (x[mm][-1] - x[mm][0]))
     mm = abs(x) <= 1.0
     s["tawss_junction_prox_min_Pa"] = float(tawss[mm].min() / 10); s["tawss_junction_prox_max_Pa"] = float(tawss[mm].max() / 10)
     s["osi_max"] = float(osi[m].max())
@@ -136,7 +137,7 @@ label_graft(axs[0]); axs[0].legend(loc="lower left", fontsize=9)
 fig.tight_layout(); fig.savefig("figures/fig3_wss_osi.png"); plt.close(fig)
 
 # ------------------------------------------------------------------ Fig 4: deformed wall with von Mises contour
-fig, axs = plt.subplots(len(CASES), 1, figsize=(11, 1.9 * len(CASES) + 0.9), sharex=True)
+fig, axs = plt.subplots(len(CASES), 1, figsize=(11, 2.3 * len(CASES) + 0.6), sharex=True)
 axs = np.atleast_1d(axs)
 SCALE = 5
 vmax = max(np.percentile(D[c]["mer_vm"][frames(D[c])[1]], 99.8) for c in CASES) / KPA
@@ -152,11 +153,11 @@ for ax, c in zip(axs, CASES):
     tri2 = Triangulation(zz, rr, tri.triangles, mask=(rc > rout) | edge)
     cs = ax.tricontourf(tri2, d["mer_vm"][i1] / KPA, levels=np.linspace(0, vmax, 13), cmap="Blues", extend="max")
     ax.plot((z0[d["mer_r"] < 0.0651] - 0.5) * 10, np.full((d["mer_r"] < 0.0651).sum(), 0.65), color=INK2, lw=0.8, ls=(0, (3, 3)))
-    ax.set_xlim(-2, 7); ax.set_ylim(0.62, 0.86); ax.grid(False)
+    ax.set_xlim(-2, 7); ax.set_ylim(0.62, 1.0); ax.grid(False)
     ax.set_ylabel("radius (mm)"); ax.set_title(NAME[c], fontsize=11)
 axs[-1].set_xlabel("axial position from proximal suture line (mm)")
 cb = fig.colorbar(cs, ax=axs.tolist(), fraction=0.025, pad=0.02); cb.set_label("von Mises stress at systole (kPa)"); cb.outline.set_visible(False)
-fig.suptitle(f"Wall section at systole — pulse displacement drawn ×{SCALE}; dashed line: diastolic inner wall", x=0.01, ha="left", fontsize=12, fontweight="bold")
+fig.suptitle(f"Wall section at systole — pulse displacement drawn ×{SCALE}; dashed line: diastolic inner wall", x=0.01, y=1.0, va="bottom", ha="left", fontsize=12, fontweight="bold")
 fig.savefig("figures/fig4_contour.png", bbox_inches="tight"); plt.close(fig)
 
 # ------------------------------------------------------------------ Fig 5: pressure-diameter loops and compliance
