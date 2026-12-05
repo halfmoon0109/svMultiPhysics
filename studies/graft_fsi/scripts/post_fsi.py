@@ -13,7 +13,7 @@ import vtuio
 ap = argparse.ArgumentParser()
 ap.add_argument("rundir"); ap.add_argument("out")
 ap.add_argument("--first", type=int, default=505); ap.add_argument("--last", type=int, default=1000)
-ap.add_argument("--inc", type=int, default=5); ap.add_argument("--dt", type=float, default=3.44e-4)
+ap.add_argument("--inc", type=int, default=5); ap.add_argument("--dt", type=float, default=3.44e-4); ap.add_argument("--mu", type=float, default=0.035)
 a = ap.parse_args()
 R, TOL = 0.065, 2e-6
 
@@ -47,6 +47,20 @@ lines = {k: np.array(v) for k, v in lines.items()}
 # --- fluid wall nodes grouped by axial station (circumferential average)
 fw = np.where(is_fluid & (abs(r - R) < TOL))[0]
 fw_grp = [fw[abs(X[fw, 2] - z) < 1e-6] for z in zs]
+# radial neighbours of each wall node (same theta, same z) for the velocity-gradient WSS
+th = np.arctan2(X[:, 1], X[:, 0])
+fl = np.where(is_fluid & (r > 0.9 * R))[0]
+rs = np.sort(r[fl])[::-1]; rl = np.array([c.mean() for c in np.split(rs, np.where(-np.diff(rs) > 1e-4)[0] + 1)[:3]])   # R, r1, r2
+ring = np.argmin(abs(rl[None, :] - r[fl][:, None]), 1); ok = abs(rl[ring] - r[fl]) < 1e-4
+izf = np.argmin(abs(zs[None, :] - X[fl, 2][:, None]), 1); kth = np.round(th[fl] / (np.pi / 2) * 64).astype(int)
+key = {(kth[j], izf[j], ring[j]): fl[j] for j in range(len(fl)) if ok[j]}
+kof = {fl[j]: (kth[j], izf[j]) for j in range(len(fl))}
+fw_all = np.concatenate(fw_grp); fw_iz = np.concatenate([np.full(len(g), iz) for iz, g in enumerate(fw_grp)])
+nb1 = np.array([key[kof[i] + (1,)] for i in fw_all])
+nb2 = np.array([key[kof[i] + (2,)] for i in fw_all])
+assert len(set(nb1)) == len(nb1) and len(set(nb2)) == len(nb2) and not set(nb1) & set(nb2)
+er = np.c_[np.cos(th), np.sin(th)]
+cnt = np.bincount(fw_iz, minlength=len(zs))
 fmer = np.array([g[np.argmin(abs(X[g, 1]))] for g in fw_grp])       # fluid wall node on the meridian
 
 # --- solid element layers (cell von Mises, not smeared across the material interface)
@@ -60,7 +74,7 @@ nt, nz = len(steps), len(zs)
 ur = {k: np.zeros((nt, nz)) for k in lines}
 sig = {k: np.zeros((nt, nz, 4)) for k in lines}        # rr, tt, zz, rz (Cauchy)
 vm = {k: np.zeros((nt, nz)) for k in lines}
-pw = np.zeros((nt, nz)); wss = np.zeros((nt, nz, 2))   # axial component, magnitude (circumferential mean)
+pw = np.zeros((nt, nz)); wss = np.zeros((nt, nz, 2))   # axial component, magnitude (circumferential mean), dyn/cm2
 evm_max = np.zeros((nt, nz - 1)); evm_in = np.zeros((nt, nz - 1)); evm_mean = np.zeros((nt, nz - 1))
 mer_u = np.zeros((nt, len(mer), 2)); mer_vm = np.zeros((nt, len(mer))); mer_tt = np.zeros((nt, len(mer))); mer_zz = np.zeros((nt, len(mer)))
 for it, n in enumerate(steps):
@@ -73,10 +87,15 @@ for it, n in enumerate(steps):
     mer_u[it] = U[mer][:, [0, 2]]; mer_vm[it] = d["VonMises_stress"][mer]
     mer_tt[it] = S[mer, 1]; mer_zz[it] = S[mer, 2]
     pw[it] = d["Pressure"][fmer]
-    W = d["WSS"]
-    for iz, g in enumerate(fw_grp):
-        wss[it, iz, 0] = W[g, 2].mean()
-        wss[it, iz, 1] = np.linalg.norm(W[g], axis=1).mean()
+    # WSS = mu * d(u_z)/dn from a 3-point one-sided difference on the deformed radial line.
+    # (The solver's nodal "WSS" output is not used: at the FSI interface it is ~1/3 of the
+    #  value implied by the resolved velocity profile.)
+    V = d["Velocity"][:, 2]; rd = r + (d["Displacement"][:, :2] * er).sum(1)     # mesh displacement on fluid nodes
+    h1 = rd[fw_all] - rd[nb1]; h2 = rd[fw_all] - rd[nb2]
+    v0, v1, v2 = V[fw_all], V[nb1], V[nb2]
+    tau = a.mu * ((v1 - v0) * h2 / h1 - (v2 - v0) * h1 / h2) / (h2 - h1)
+    wss[it, :, 0] = np.bincount(fw_iz, tau, minlength=nz) / cnt
+    wss[it, :, 1] = np.bincount(fw_iz, abs(tau), minlength=nz) / cnt
     ev = d["cell:E_VonMises"]
     for l in range(nz - 1):
         m = solid_cells & (layer == l)

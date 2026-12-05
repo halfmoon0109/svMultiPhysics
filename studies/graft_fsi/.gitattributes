@@ -1,0 +1,2 @@
+# figures are small; keep them in plain git (no LFS)
+figures/*.png -filter -diff -merge -text
