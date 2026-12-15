@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Structured hex mesh of a full-cylinder vessel (lumen + wall) for svMultiPhysics FSI.
 
-Units: CGS (cm).  Axis = z.  Host and graft have the same wall thickness and the same
+Geometry arguments are in cm; the files are written in mm (--units mm, default, the unit
+system of the existing step 0/1 inputs: mm-g-s) or cm (--units cm).  Axis = z.  Host and graft have the same wall thickness and the same
 inner radius, so the junctions are pure material interfaces (no geometric step).
 
 Axial layout (z increasing, flow direction):
@@ -12,15 +13,16 @@ the junctions.
 
 Solid DOMAIN_ID: 1 = host proximal (incl. inlet extension), 2 = graft,
                  3 = host distal (incl. outlet extension).
-Faces
-  fluid: inlet, outlet, interface (lumen wall)
-  solid: interface (inner wall), outside, and each wall end split in three parts so that
-         rigid-body motion can be removed without blocking radial expansion:
-         start_px / end_px : end-ring faces touching theta = 0 and 180 deg (fix uy, uz)
-         start_py / end_py : end-ring faces touching theta = 90 and 270 deg (fix ux, uz)
-         start / end       : the rest of the end ring (fix uz)
+Faces (names follow the existing step 0/1 inputs)
+  fluid: inlet, outlet, lumen
+  solid: lumen (inner wall, = fluid lumen node for node), outer, and each wall end split in
+         three parts so that rigid-body motion is removed without blocking radial expansion:
+         end_in_fixy / end_out_fixy : end-ring faces touching theta = 0 and 180 deg (fix uy, uz)
+         end_in_fixx / end_out_fixx : end-ring faces touching theta = 90 and 270 deg (fix ux, uz)
+         end_in / end_out           : the rest of the end ring (fix uz)
+Also written: solid/domain_id.dat (one DOMAIN_ID per element, for Domain_file_path).
 
-usage: make_mesh.py OUTDIR [--ntheta 40] [--hz 0.0025] [--nwall 6] [--dw 0.0003] [--level 1.0] [--dry]
+usage: make_mesh.py OUTDIR [--units mm] [--ntheta 40] [--hz 0.0025] [--nwall 6] [--dw 0.0003] [--level 1.0] [--dry]
 """
 import argparse
 import json
@@ -47,6 +49,7 @@ ap.add_argument("--dw", type=float, default=0.0003)     # first fluid layer at t
 ap.add_argument("--nbl", type=int, default=12)          # graded fluid layers r1 -> R
 ap.add_argument("--level", type=float, default=1.0)     # uniform refinement factor (D4 study)
 ap.add_argument("--dry", action="store_true")             # print sizes only
+ap.add_argument("--units", choices=["mm", "cm"], default="mm")
 a = ap.parse_args()
 
 f = a.level
@@ -78,6 +81,7 @@ def znodes():
     return np.array(out)
 
 
+SCALE = 10.0 if a.units == "mm" else 1.0
 Z = znodes()
 NZ = len(Z)
 zc = 0.5 * (Z[1:] + Z[:-1])
@@ -208,9 +212,9 @@ def end_group(X, base):
     th = np.degrees(np.arctan2(X[:, 1], X[:, 0])) % 360
     near = lambda t0: np.any(np.minimum(abs(th - t0), 360 - abs(th - t0)) < 1e-6)
     if near(0) or near(180):
-        return base + "_px"
+        return base + "_fixy"
     if near(90) or near(270):
-        return base + "_py"
+        return base + "_fixx"
     return base
 
 
@@ -222,16 +226,17 @@ def write(m, d, kind):
     assert sj.min() > 0, "inverted hex"
     ug = vtk.vtkUnstructuredGrid()
     vp = vtk.vtkPoints()
-    vp.SetData(numpy_to_vtk(P, deep=True))
+    vp.SetData(numpy_to_vtk(P * SCALE, deep=True))
     ug.SetPoints(vp)
     conn = np.hstack([np.full((len(C), 1), 8, dtype=np.int64), C]).ravel()
     ca = vtk.vtkCellArray()
-    ca.SetCells(len(C), numpy_to_vtkIdTypeArray(conn, deep=True))
+    ca.ImportLegacyFormat(numpy_to_vtkIdTypeArray(conn, deep=True))
     ug.SetCells(vtk.VTK_HEXAHEDRON, ca)
     ug.GetPointData().AddArray(iarr("GlobalNodeID", np.arange(1, len(P) + 1)))
     ug.GetCellData().AddArray(iarr("GlobalElementID", np.arange(1, len(C) + 1)))
     if kind == "solid":
         ug.GetCellData().AddArray(iarr("DOMAIN_ID", m.dom))
+        np.savetxt(os.path.join(d, "domain_id.dat"), np.asarray(m.dom, dtype=int), fmt="%d")
     w = vtk.vtkXMLUnstructuredGridWriter()
     w.SetFileName(os.path.join(d, "mesh-complete.mesh.vtu"))
     w.SetInputData(ug)
@@ -251,20 +256,20 @@ def write(m, d, kind):
         X = P[list(q)]
         r = np.hypot(X[:, 0], X[:, 1])
         if np.all(abs(X[:, 2]) < tol):
-            g = "inlet" if kind == "fluid" else end_group(X, "start")
+            g = "inlet" if kind == "fluid" else end_group(X, "end_in")
         elif np.all(abs(X[:, 2] - L) < tol):
-            g = "outlet" if kind == "fluid" else end_group(X, "end")
+            g = "outlet" if kind == "fluid" else end_group(X, "end_out")
         elif np.all(abs(r - R) < 1e-7):
-            g = "interface"
+            g = "lumen"
         else:
-            g = "outside"
+            g = "outer"
         groups.setdefault(g, []).append((e, q))
     for g, lst in groups.items():
         nodes = sorted({i for _, q in lst for i in q})
         loc = {gi: li for li, gi in enumerate(nodes)}
         pd = vtk.vtkPolyData()
         vp = vtk.vtkPoints()
-        vp.SetData(numpy_to_vtk(P[nodes], deep=True))
+        vp.SetData(numpy_to_vtk(P[nodes] * SCALE, deep=True))
         pd.SetPoints(vp)
         ca = vtk.vtkCellArray()
         for _, q in lst:
@@ -289,7 +294,7 @@ if a.dry:
     nf, ns = (NZ - 1) * (4 * n * n + NT * (M1 + NBL)), (NZ - 1) * NT * NW
     print(f"level {f}: fluid hex {nf}, solid hex {ns}, total {nf + ns}")
     raise SystemExit
-info = dict(args=vars(a), NZ=NZ, NT=NT, NW=NW, NBL=NBL, L=L, junctions=zj,
+info = dict(args=vars(a), units=a.units, NZ=NZ, NT=NT, NW=NW, NBL=NBL, L_cm=L, junctions_cm=zj,
             solid=write(build_solid(), os.path.join(a.outdir, "solid"), "solid"),
             fluid=write(build_fluid(), os.path.join(a.outdir, "fluid"), "fluid"))
 json.dump(info, open(os.path.join(a.outdir, "mesh_info.json"), "w"), indent=1)
