@@ -1,3 +1,5 @@
 mesh/
 runs/
 __pycache__/
+checks/**/*-procs/
+checks/**/log.txt
