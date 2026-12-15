@@ -43,9 +43,10 @@ level 1.0 기준 고체 81,480 절점 / 69,600 hex(DOMAIN_ID 1/2/3), 유체 209,
 3. `calib`: 재료마다 E\*를 맞춘다(아래)
 4. `v3_rigid_pulsatile`: 3주기째 graft 중앙(z = 9 mm) 압력이 109/156 mmHg인지 본다. 벗어나면 RCR을 고친다(아래)
 5. 맞춘 E\*와 RCR을 `A_host`, `B_cm`, `C_st`에 넣는다
-6. 케이스마다 `1_prestrain` 실행 → 마지막 결과 재저장 → `2_fsi` 실행
+6. 케이스마다 `1_prestrain` 실행 → `prestrain.vtu`(작업이 복사, 못 읽으면 재저장) → `2_fsi` 실행
 
-모든 실행 후 로그를 확인한다. **솔버는 NaN이나 선형해 실패가 나도 경고만 내고 정상 종료한다.**
+모든 실행 후 로그를 확인한다. **솔버는 NaN이나 선형해 실패가 나도 경고만 내고 정상 종료한다.** `run.sbatch`는 끝난 뒤 아래 두 개를 세어
+작업 출력(`<job 이름>.out`)에 경고로 남긴다.
 
 ```bash
 grep -c "has not converged" log.txt
@@ -98,22 +99,27 @@ awk 'NR == 9 {a = $3} $1 ~ /^[0-9]+$/ {r = -1000*$3/a} END {print r}' 64-procs/B
 
 ## 실행
 
-결과 폴더 이름은 코어 수를 따른다(`64-procs/` 등). 아래는 64코어 기준이다.
+실행 폴더(solver.xml이 있는 폴더)마다 `run.sbatch`가 있다. **그 폴더에서 제출한다**(작업 폴더 = 제출한 폴더).
+- 64코어, `node01`, 빌드 `SVMP_VERSION=2026-12`(`$HOME/build/svmultiphysics_env_2026-12.sh`). MULF Prestrain(upstream #785, 2026-11-24)이 들어간 빌드여야 한다.
+  코어 수는 `#SBATCH --ntasks`만 바꾸면 되고, 결과 폴더 이름이 따라 바뀐다(`64-procs/` 등). 아래 명령은 64코어 기준이다
+- 솔버 출력은 `log.txt`, 작업 출력 `<job 이름>.out`에는 입력 파일 확인과 실행 후 확인 값(NaN·미수렴 경고, 잔차, 벽 변위, 압력)이 남는다
+- 실행 전에 solver.xml의 모든 `*_file_path`(mesh, 면, inflow, prestrain)가 있는지 보고, 없으면 그 파일 이름을 적고 바로 끝난다
 
 ```bash
-cd cases/C_st/1_prestrain && mpirun -np 64 svmultiphysics solver.xml > log.txt
+cd cases/C_st/1_prestrain && sbatch run.sbatch
 ```
 
-Step A 마지막 결과(15 step)를 `1_prestrain/prestrain.vtu`로 둔다. 솔버가 쓴 VTU(raw appended)를 VTK < 9.3.1 + expat ≥ 2.6 조합은 읽지 못하므로
-python+VTK가 있는 곳에서 다시 저장한다(ParaView에서 binary로 저장해도 된다). 클러스터 빌드가 그대로 읽을 수 있으면 복사만 해도 된다.
-읽지 못하면 Step B 로그에 `The file has no points`가 나온다.
+Step A 작업은 끝나면 잔차 비를 출력하고 마지막 결과(`64-procs/result_015.vtu`)를 `prestrain.vtu`로 복사한다(시작할 때 이전 `prestrain.vtu`는 지운다).
+솔버가 쓴 VTU(raw appended)를 VTK < 9.3.1 + expat ≥ 2.6 조합은 읽지 못한다. 클러스터 빌드가 그렇다면 Step B가 `The file has no points`로 바로 멈추고
+작업 출력에 안내가 나온다. 그때는 `result_015.vtu`를 python+VTK가 있는 곳(Windows PC 등)으로 가져와 다시 저장하고, `1_prestrain/prestrain.vtu`를 덮어쓴다
+(ParaView에서 binary로 저장해도 된다).
 
 ```bash
 python ../../../scripts/resave.py 64-procs/result_015.vtu prestrain.vtu
 ```
 
 ```bash
-cd ../2_fsi && mpirun -np 64 svmultiphysics solver.xml > log.txt
+cd ../2_fsi && sbatch run.sbatch
 ```
 
 `2_fsi`는 3000 step(3주기, dt = T/1000)이고 1000 step 이후 10 step마다 저장한다(주기당 100장, 2·3주기). restart 파일은 1000 step마다 남는다.
@@ -125,16 +131,20 @@ cd ../2_fsi && mpirun -np 64 svmultiphysics solver.xml > log.txt
 목표(내면): host 39.6, CM 36.7, ST 4.6 µm. `1_prestrain`과 `2_inflate`의 `Elasticity_modulus`를 같은 값으로 둔다.
 
 ```bash
-cd cases/calib/1_prestrain && mpirun -np 64 svmultiphysics solver.xml > log.txt
+cd cases/calib/1_prestrain && sbatch run.sbatch
 ```
+
+`prestrain.vtu`는 작업이 복사한다. `2_inflate`가 `The file has no points`로 멈추면 위와 같이 다시 저장한다.
 
 ```bash
 python ../../../scripts/resave.py 64-procs/result_015.vtu prestrain.vtu
 ```
 
 ```bash
-cd ../2_inflate && mpirun -np 64 svmultiphysics solver.xml > log.txt
+cd ../2_inflate && sbatch run.sbatch
 ```
+
+작업 출력에 면 적분으로 본 내면 평균 반경 변위가 나온다(빠른 확인). E\*는 `result_005.vtu`를 가져와 `calib_dr.py`로 정한다.
 
 ```bash
 python ../../../scripts/calib_dr.py 64-procs/result_005.vtu 0.875e6 39.6

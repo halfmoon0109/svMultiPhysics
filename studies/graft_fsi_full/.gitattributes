@@ -6,5 +6,6 @@
 *.md     text eol=lf
 *.txt    text eol=lf
 *.sh     text eol=lf
+*.sbatch text eol=lf
 # Small text inputs of this study (inflow waveform) are kept as plain files, not Git LFS.
 *.dat !filter !diff !merge text eol=lf
