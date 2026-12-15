@@ -125,12 +125,12 @@
 
 ## 7. 순서
 
-입력 초안은 `cases/`에 있다(실행 방법과 고칠 값은 `cases/README.md`).
+입력 초안은 `cases/`에 있다(실행 방법과 고칠 값은 `cases/README.md`). 진행 상태 요약은 `HANDOFF_4.md` 4절.
 
 1. thin-shell 기준값 재계산 (100 µm)
 2. 검증 5(짧은 관 prestrain·FSI)를 클러스터에서 먼저 돌려 우회·선형해법 확인, 검증 1·2 (Poiseuille, Lamé) — hex mesh 확인
-3. E\* 보정 (균일 관: host, CM, ST)
+3. E\* 보정 (균일 관: host, CM, ST) — coarse 완료, level 1.0에서 재확인
 4. 단계 0 B·C 재실행, 단계 1 hex mesh 확인
-5. 입구 파형 디지털화 → Fourier, 0D RCR 튜닝 → 검증 3
+5. 입구 파형 디지털화, 0D RCR 튜닝(완료) → 검증 3
 6. FSI A·B·C (MULF Step A → Step B), 3주기 이상
 7. 선택: D4(mesh 1.5, dt 절반), D1 봉합 고리, D2 축방향 사전신장, D3 native compliance 16%
