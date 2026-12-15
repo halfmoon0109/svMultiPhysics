@@ -87,6 +87,9 @@ E 보정: (가) 조건에서 Case A distension이 6.1%가 되도록 세 재료 �
 
 ## 솔버에서 찾은 문제와 수정
 
+이 1/4 모델은 아래 1·2의 코드 수정을 넣은 빌드로 계산했다. 이후 브랜치에서 코드 수정은 모두 되돌렸고,
+전체 원통 연구(`studies/graft_fsi_full/`)는 표준 빌드에 입력 우회만 쓴다(2는 MUMPS null pivot 검출 옵션으로 대신한다).
+
 1. `post.cpp`: prestress 계산 중 `Stress` 출력이 prestress의 2배로 나옴 → 수정(커밋 7b4e4c4).
 2. `petsc_impl.cpp`: FSI에서 고체 압력 자유도의 대각이 0이라 ILU/LU가 실패 → 대각 1 삽입(커밋 4abe425).
 3. XML의 PETSc `Configuration_file`이 전달되지 않음 → 실행 폴더의 `.petscrc`로 우회.

@@ -100,8 +100,8 @@
 
 - 클러스터: python 없음 → sbatch는 python 없이 동작해야 함. 검사·보정은 표준 라이브러리만 쓰는 `prestrain_mulf/gate_nodeps.py` 재사용
 - `SVMP_VERSION=2026-12` 빌드 사용(MULF 포함)
-- **코드는 고치지 않은 표준 빌드를 쓰고 입력으로 우회한다.** 이 브랜치에 코드 수정 커밋(7b4e4c4, 4abe425, 7da1358, 97c2e0d)이
-  있지만 이 연구에서는 쓰지 않는다. 우회는 모두 표준 빌드(upstream 5977d9d)로 `checks/prestrain_tube/`에서 확인했다
+- **코드는 고치지 않은 표준 빌드를 쓰고 입력으로 우회한다.** 이 브랜치의 솔버 코드는 upstream 5977d9d와 같다
+  (예전 코드 수정 커밋은 모두 되돌렸다). 우회는 모두 이 표준 빌드로 `checks/prestrain_tube/`에서 확인했다
 - PETSc 옵션: XML `<Configuration_file>`은 전달되지 않는다. 실행 폴더의 `.petscrc`(또는 `PETSC_OPTIONS` 환경변수)로 넘긴다.
   struct 단독(Step A)은 접두사 없음, FSI처럼 방정식이 여러 개면 FSI 방정식 옵션 앞에 `-fs_`
 - FSI 선형해법(표준 빌드에서 확인): 고체 절점의 압력 행이 비어 있어 PETSc 자체 LU/ILU는 0 pivot으로 실패한다
