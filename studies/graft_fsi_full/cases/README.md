@@ -131,9 +131,10 @@ level 0.6 mesh(고체 21,000 절점, 유체 46,375 절점)에서 단계별로 �
 | 입력 | 결과 |
 |---|---|
 | `C_st/1_prestrain` 15 step | 2분 24초. 잔차 Ri/R0 → 7e-14 |
-| `C_st/2_fsi` 5 step | 4분 3초(시작 약 70 s + step당 약 32 s). 결합 반복 5회/step, GMRES 15–20회/해, mesh CG 약 135회 |
-| `v1_poiseuille` 5 step | 4분 55초. GMRES 약 60회/해(재사용 LU) |
-| `v3_rigid_pulsatile` 5 step | 1분 37초. 반복 3회/step, GMRES 11–14회/해 |
+| `C_st/2_fsi` 5 step, LU 재사용 | 4분 3초(시작 약 70 s + step당 약 32 s). 결합 반복 5회/step, GMRES 15–20회/해, mesh CG 약 135회 |
+| `C_st/2_fsi` 3 step, LU 매번 분해(현재 설정) | 16분 46초(step당 약 5분). 결합 반복 5–6회/step, GMRES 15–20회/해 |
+| `v1_poiseuille` 5 step, LU 재사용(현재 설정) | 4분 55초. GMRES 약 60회/해 |
+| `v3_rigid_pulsatile`, LU 재사용 | 5 step 1분 37초(반복 3회/step, GMRES 11–14회/해). 75 step까지 GMRES 60회로 증가, 압력 진동은 약 12 step 후 사라짐 |
 | `calib` (각 재료) | 1_prestrain 약 2분, 2_inflate 약 1분 40초 |
 
 level 1.0 mesh는 절점이 약 4.3배다. 결과 파일은 coarse에서 한 장 6.4 MB였으므로 level 1.0에서 약 28 MB, `2_fsi` 200장이면 케이스당 약 6 GB다.
@@ -150,10 +151,16 @@ level 1.0 mesh는 절점이 약 4.3배다. 결과 파일은 coarse에서 한 장
 - 선형해법은 모두 PETSc이고 옵션은 `.petscrc`에 있다. FSI(`-fs_` 접두사)와 v1·v3(접두사 없음)는 GMRES + ASM, 부분영역 MUMPS LU, null pivot 검출(`icntl_24`).
   FSI는 고체 절점의 빈 압력 행 때문에 이렇게 해야 한다. v1·v3는 처음에 fsils NS로 썼으나 이 mesh(벽 쪽 첫 층 3 µm)에서
   GMRES 15회 상한에 걸려 수렴하지 않아(반복당 27 s) 같은 설정으로 바꿨다
-- `-ksp_reuse_preconditioner`: 첫 해에서 만든 LU를 계산 끝까지 다시 쓴다(솔버가 해마다 `KSPSetOperators`를 부르므로 이 옵션이 없으면 매번 분해).
-  coarse mesh v1에서 재사용하면 GMRES 약 60회·반복당 10 s, 끄면 8–12회·40 s였다. dt가 T/1000인 v3·FSI는 재사용해도 11–20회라 켜 두었다.
-  계산 중 로그 오른쪽 `[lsIt dB %t]`의 lsIt가 계속 커지거나 `has not converged`가 나오면 이 줄을 지우고 restart 파일에서 이어서 돌린다
-  (재시작하면 그 시점에서 LU를 다시 만든다)
+- LU 재사용(`-ksp_reuse_preconditioner`, FSI는 `-fs_ksp_reuse_preconditioner`): 켜면 첫 해에서 만든 LU를 계산 끝까지 쓴다.
+  솔버가 해마다 `KSPSetOperators`를 부르므로 끄면 해마다 LU를 다시 만든다.
+  - v1(정상 유동)은 켰다. 시작 후 행렬이 거의 변하지 않는다. coarse에서 GMRES 약 60회·반복당 10 s, 끄면 8–12회·40 s
+  - v3·FSI(맥동)는 껐다. 켜면 coarse v3에서 GMRES가 step 1 13회 → step 50 35회 → step 75 60회로 늘었다(유량이 수축기로 오르며 행렬이
+    첫 LU와 멀어짐. step 시간 8 s → 28 s). 3000 step 동안 600회 상한에 닿을 수 있다
+  - 대신 비용이 크다. coarse FSI(4코어)에서 결합 반복당 켜면 약 6 s, 끄면 약 60 s(대부분 LU 분해)이고 GMRES는 둘 다 17–20회였다.
+    64코어·level 1.0에서는 코어당 절점이 coarse 4코어의 약 0.27배라 분해 비용이 크게 줄 것이다(분해량이 대략 크기² 비례면 0.07배. 추정).
+    처음 몇 step의 로그 시간(`T` 열)을 보고 정한다
+  - 너무 느리면 `.petscrc`에 재사용 줄을 넣고 로그 오른쪽 `[lsIt dB %t]`의 lsIt를 감시한다. 크게 늘거나 `has not converged`가 나오면
+    그 줄을 지우고 restart 파일에서 이어서 돌린다. restart는 RCR 상태도 파일에서 읽는다(`initialize.cpp`, `baf_ini.cpp`의 `rcr_init` 생략)
 - mesh 방정식(`MS` 줄)은 fsils CG다. dB가 −1 근처로 찍히는 것은 fsils CG가 마지막 반복 한 번의 감소량만 기록하기 때문이고(`cgrad.cpp`),
   lsIt가 `Max_iterations` 1000보다 작으면 수렴한 것이다
 - 출력: 변위, 속도, 압력, WSS, Cauchy 응력, von Mises. WSS는 솔버 출력을 쓴다(입출구 고리 제외하고 유효, `PLAN.md` 5절)

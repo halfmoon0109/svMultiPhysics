@@ -113,11 +113,12 @@
 - FSI 선형해법(표준 빌드에서 확인): 고체 절점의 압력 행이 비어 있어 PETSc 자체 LU/ILU는 0 pivot으로 실패한다
   (BAIJ 행렬이라 `shift_type nonzero`도 거부됨). ASM 부분영역을 MUMPS로 풀고 null pivot 검출을 켠다:
   `-fs_ksp_type gmres -fs_ksp_gmres_restart 200 -fs_ksp_pc_side right -fs_ksp_rtol 1e-4 -fs_ksp_max_it 600
-  -fs_pc_type asm -fs_pc_asm_overlap 1 -fs_sub_pc_type lu -fs_sub_pc_factor_mat_solver_type mumps -fs_sub_mat_mumps_icntl_24 1
-  -fs_ksp_reuse_preconditioner`. 짧은 관에서 GMRES 11–13회/해, 반복당 약 2 s(4코어).
+  -fs_pc_type asm -fs_pc_asm_overlap 1 -fs_sub_pc_type lu -fs_sub_pc_factor_mat_solver_type mumps -fs_sub_mat_mumps_icntl_24 1`
+  (짧은 관 확인에서는 `-fs_ksp_reuse_preconditioner`도 썼다). 짧은 관에서 GMRES 11–13회/해, 반복당 약 2 s(4코어).
   대안 fsils는 수렴하지만 GMRES 약 1,450회/해(반복당 23 s). 클러스터 trilinos-ilut(인계 문서)도 같은 빈 행 문제를 겪는지는 짧은 관으로 확인
 - 강체벽 유체 단독(검증 1·3)도 같은 PETSc 설정(접두사 없음)을 쓴다. fsils NS는 전체 길이 mesh(벽 쪽 첫 층 3 µm)에서 수렴하지 않았다.
-  `-ksp_reuse_preconditioner`는 첫 LU를 끝까지 쓴다. 로그의 lsIt가 커지면 지우고 restart에서 잇는다(`cases/README.md`)
+  LU 재사용(`-ksp_reuse_preconditioner`)은 첫 LU를 끝까지 쓴다. 맥동 유동에서는 GMRES가 계속 늘어(coarse v3: 75 step에 13 → 60회)
+  v3·FSI에서는 끄고, 정상 유동인 v1에서만 켰다. 끄면 FSI 결합 반복당 비용이 coarse 4코어에서 약 10배(`cases/README.md`)
 - **솔버는 NaN이나 선형해 실패가 나도 경고만 내고 정상 종료(exit 0)한다.** 선형해가 실패하면 해가 0으로 남아
   정지 상태 시험은 통과한 것처럼 보인다. 제출 스크립트에서 로그의 `has not converged`와 NaN을 검사한다
 - Step A 결과 재저장(prestress 절 참고). 이전 1/4 모델에서 `resave.py`가 필요했던 이유도 같다

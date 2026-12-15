@@ -11,4 +11,5 @@
 -sub_pc_type lu
 -sub_pc_factor_mat_solver_type mumps
 -sub_mat_mumps_icntl_24 1
+# Steady flow: keep the first LU (GMRES about 60 per solve on the coarse mesh, 4x faster than rebuilding).
 -ksp_reuse_preconditioner
