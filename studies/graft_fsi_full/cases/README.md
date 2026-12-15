@@ -11,7 +11,16 @@
 | `v3_rigid_pulsatile/` | 검증 3: 강체벽 맥동 유동 + RCR. graft 중앙 압력 109/156 mmHg 확인 |
 | `A_host/`, `B_cm/`, `C_st/` | 본 계산. `1_prestrain`(MULF Step A, 고체 단독) → `2_fsi`(Step B, FSI 3주기) |
 
-세 케이스는 graft(DOMAIN_ID 2)의 E\*만 다르다. 각 실행 폴더에는 PETSc 옵션 `.petscrc`가 같이 있다(표준 빌드는 XML의 `<Configuration_file>`을 PETSc에 넘기지 않는다).
+세 케이스는 graft(DOMAIN_ID 2)의 E\*만 다르다.
+
+**선형해법**: 기본 LS는 `trilinos-ilut`다. HANDOFF_3의 클러스터 입력(step 0·1, ASAtoCoW)과 같은 전처리이며, 클러스터 빌드에 Trilinos가 있기 때문이다.
+mesh 방정식만 fsils CG다. 각 LS 바로 아래에는 PETSc 블록이 주석으로 있다. PETSc 빌드에서 돌릴 때는 두 블록을 바꾸면 되고, 옵션은 같은 폴더의 `.petscrc`에 있다
+(표준 빌드는 XML의 `<Configuration_file>`을 PETSc에 넘기지 않는다. `PETSC_OPTIONS` 환경변수도 된다).
+- 로컬 표준 빌드에는 Trilinos가 없어 **trilinos 블록은 여기서 돌려 보지 못했다.** 아래 coarse 시험은 모두 PETSc 블록으로 한 것이다
+- FSI 행렬에서 고체 절점의 압력 행은 비어 있다. trilinos는 ILUT 전과 Jacobi 스케일링에서 0 대각을 1로 채우므로 그대로 된다(`trilinos_impl.cpp` `checkDiagonalIsZero`, `constructJacobiScaling`).
+  PETSc는 MUMPS `icntl_24`가 필요하다. RCR 결합항은 두 해법 모두 넣는다
+- tolerance: struct(Step A, calib)는 1e-6(반복해법이라 낮춤, HANDOFF_3 9-4), FSI·유체는 1e-4. GMRES Krylov 250, 최대 2000/1000회
+- 클러스터에서 처음 돌릴 때 로그 오른쪽 `[lsIt dB %t]`를 본다. lsIt가 최대값에 닿거나 `has not converged`가 나오면 tolerance·반복 수를 조정하거나 PETSc로 바꾼다
 
 ## mesh
 
@@ -23,6 +32,8 @@ python scripts/make_mesh.py mesh/base
 ```
 
 level 1.0 기준 고체 81,480 절점 / 69,600 hex(DOMAIN_ID 1/2/3), 유체 209,811 절점이다. 다른 곳에 두면 XML의 `mesh/base` 경로를 바꾼다.
+`Domain_file_path`는 고체 vtu 자체(셀 배열 `DOMAIN_ID`)를 가리킨다. coarse C_st에서 영역이 나뉜 것을 확인했다(Step A 후 det F0 평균 host 1.0159, graft 1.0024).
+같은 내용의 `solid/domain_id.dat`(HANDOFF_3 방식)도 만들어지므로 그 경로로 바꿔도 된다.
 폴더를 복사해 여러 번 돌릴 때(예: `calib` → `calib_st`)는 `cases/` 바로 아래에 두어야 상대 경로가 맞는다.
 
 ## 순서
@@ -45,6 +56,45 @@ grep -ci nan log.txt
 ```
 
 둘 다 0이어야 한다.
+
+## 클러스터에서 python 없이 확인
+
+모든 입력에 `Boundary_integral` 출력이 있다. 매 step 면마다 한 줄씩 `N-procs/B_<방정식>_<변수>_<average|flux>.txt`에 쓴다
+(방정식 기호 ST = struct, NS = 유체, FS = FSI). 앞 8줄은 `#` 설명, 9줄 `face areas:`, 10줄 `step time 면이름...`, 11줄부터 값이다.
+면 순서는 10줄의 이름을 따른다. restart로 이어 돌리면 같은 파일에 덧붙이므로, 마지막 restart 이후 step이 두 번 나올 수 있다(나중 값이 맞다).
+
+| 파일 | 값 | 쓰는 곳 |
+|---|---|---|
+| `B_NS_Pressure_average.txt`, `B_FS_Pressure_average.txt` | 면 평균 압력(Pa). `lumen_wall` 열은 관 전체 벽 평균이라 관 중간(z ≈ 8.75 mm) 압력, 곧 graft 중앙 압력에 가깝다 | v3 RCR 확인, FSI 압력 |
+| `B_NS_Velocity_flux.txt`, `B_FS_Velocity_flux.txt` | 면 유량(mm³/s, 바깥 법선 기준이라 inlet은 음수). FSI의 `lumen_wall`은 벽이 움직이는 속도의 적분 = 내강 부피 변화율 | 입출구 유량 |
+| `B_FS_FS_Displacement_flux.txt` | 변위의 면 적분(mm³). 고체 `wall_lumen` 열을 면적(9줄)으로 나누고 부호를 바꾸면 내면 평균 반경 변위 | 벽 팽창 |
+| `B_ST_Displacement_flux.txt` | 위와 같음(struct 단독) | calib 빠른 확인, Step A |
+
+v3: 3주기째(2001–3000 step) graft 중앙 압력 최저·최고(mmHg). `lumen_wall`은 v3 파일의 다섯째 열이다.
+
+```bash
+awk '$1 ~ /^[0-9]+$/ && $1 > 2000 {p = $5/133.322; if (n++ == 0 || p < lo) lo = p; if (p > hi) hi = p} END {print lo, hi}' 64-procs/B_NS_Pressure_average.txt
+```
+
+FSI: 같은 명령을 `B_FS_Pressure_average.txt`에 쓴다(`lumen_wall`이 다섯째 열). 벽 평균 반경 변위(µm)는 `wall_lumen`(여섯째 열)과 그 면적으로 본다.
+
+```bash
+awk 'NR == 9 {a = $6} $1 ~ /^[0-9]+$/ {print $1, -1000*$6/a}' 64-procs/B_FS_FS_Displacement_flux.txt | tail -5
+```
+
+- Step B 시작 확인(HANDOFF_3 9-4): 처음 몇 step의 벽 평균 변위가 반경(650 µm)의 0.5–1% 이하. coarse C_st에서 step 1·2가 0.15·0.33 µm였다
+- Step A 잔차: `N-procs/prestrain_residual.csv`(`step,residual_force`). 마지막/첫 값이 1e-6 이하면 통과(HANDOFF_3 9-4). coarse C_st는 2.06e4 → 1.33e-9
+
+```bash
+awk -F, 'NR == 2 {r0 = $2} NR > 1 {r = $2} END {print r0, r, r/r0}' 64-procs/prestrain_residual.csv
+```
+
+- calib 빠른 확인: `B_ST_Displacement_flux.txt`의 `wall_lumen`(셋째 열) ÷ 면적, 부호 반대. 관 끝과 면의 다각형 근사 때문에
+  `calib_dr.py`의 중앙부 값보다 조금 작다(coarse: 4.54 vs 4.61 µm, 0.985배). 이 배율은 mesh마다 달라서 최종 E\*는 `calib_dr.py`(로컬)로 정한다
+
+```bash
+awk 'NR == 9 {a = $3} $1 ~ /^[0-9]+$/ {r = -1000*$3/a} END {print r}' 64-procs/B_ST_Displacement_flux.txt
+```
 
 ## 실행
 
@@ -124,9 +174,10 @@ coarse mesh(level 0.6)에서 얻은 값(표준 빌드, 4코어). 초안 E\*는 �
 - FSI: 벽이 늘어나므로 수 mmHg의 압력파가 입구(Zc·Q(0) ≈ 4.7 mmHg)와 출구(RCR 출구압 105.6 vs 초기 109 mmHg)에서 들어온다.
   coarse C_st 5 step에서 입구 면 110–118 mmHg, graft 중앙 109.0–109.5 mmHg
 
-## coarse mesh 시험 (표준 빌드, 4코어)
+## coarse mesh 시험 (표준 빌드, 4코어, PETSc 블록)
 
 level 0.6 mesh(고체 21,000 절점, 유체 46,375 절점)에서 단계별로 실행만 확인했다. 미수렴 경고와 NaN은 모두 0이다.
+`Boundary_integral` 출력은 calib/2_inflate, v3 3 step, C_st/2_fsi 2 step으로 확인했다.
 
 | 입력 | 결과 |
 |---|---|
@@ -148,10 +199,10 @@ level 1.0 mesh는 절점이 약 4.3배다. 결과 파일은 coarse에서 한 장
 - 유체 초기 압력은 `<Initial_homogeneous_pressure> 14532.1`(109 mmHg)이다. 파일이 필요 없다
 - 고체 `Add_mesh`의 `<Fiber_direction_constant> (0,0,1)`은 표준 빌드의 prestrain NaN 우회다. 지우지 않는다
 - 벽 끝: 축방향 고정, `end_*_fixx`는 x, `end_*_fixy`는 y도 고정(강체 운동 제거)
-- 선형해법은 모두 PETSc이고 옵션은 `.petscrc`에 있다. FSI(`-fs_` 접두사)와 v1·v3(접두사 없음)는 GMRES + ASM, 부분영역 MUMPS LU, null pivot 검출(`icntl_24`).
-  FSI는 고체 절점의 빈 압력 행 때문에 이렇게 해야 한다. v1·v3는 처음에 fsils NS로 썼으나 이 mesh(벽 쪽 첫 층 3 µm)에서
-  GMRES 15회 상한에 걸려 수렴하지 않아(반복당 27 s) 같은 설정으로 바꿨다
-- LU 재사용(`-ksp_reuse_preconditioner`, FSI는 `-fs_ksp_reuse_preconditioner`): 켜면 첫 해에서 만든 LU를 계산 끝까지 쓴다.
+- PETSc 블록을 쓸 때(`.petscrc`): FSI(`-fs_` 접두사)와 v1·v3(접두사 없음)는 GMRES + ASM, 부분영역 MUMPS LU, null pivot 검출(`icntl_24`).
+  FSI는 고체 절점의 빈 압력 행 때문에 이렇게 해야 한다. Step A·calib는 MUMPS 직접해법
+- 강체벽 유체(v1·v3)를 fsils NS로 풀면 이 mesh(벽 쪽 첫 층 3 µm)에서 GMRES 15회 상한에 걸려 수렴하지 않았다(반복당 27 s). 그래서 trilinos/PETSc로 둔다
+- PETSc LU 재사용(`-ksp_reuse_preconditioner`, FSI는 `-fs_ksp_reuse_preconditioner`): 켜면 첫 해에서 만든 LU를 계산 끝까지 쓴다.
   솔버가 해마다 `KSPSetOperators`를 부르므로 끄면 해마다 LU를 다시 만든다.
   - v1(정상 유동)은 켰다. 시작 후 행렬이 거의 변하지 않는다. coarse에서 GMRES 약 60회·반복당 10 s, 끄면 8–12회·40 s
   - v3·FSI(맥동)는 껐다. 켜면 coarse v3에서 GMRES가 step 1 13회 → step 50 35회 → step 75 60회로 늘었다(유량이 수축기로 오르며 행렬이

@@ -31,12 +31,21 @@
   <Density> 1.06e-3 </Density>
   <Viscosity model="Constant"> <Value> 3.5e-3 </Value> </Viscosity>
   <Backflow_stabilization_coefficient> 0.2 </Backflow_stabilization_coefficient>
+  <!-- 선형해법 trilinos-ilut: 클러스터 빌드용(HANDOFF_3의 step 0·1, ASAtoCoW와 같은 전처리). 강체벽 유체. tests/cases/fluid/pipe_RCR_3d_trilinos_ilut와 같은 전처리.
+       로컬 표준 빌드에 Trilinos가 없어 여기서는 돌려 보지 못했다 -->
   <LS type="GMRES">
-    <!-- 옵션은 실행 폴더의 .petscrc (표준 빌드는 Configuration_file을 PETSc에 넘기지 않는다) -->
+    <Linear_algebra type="trilinos"> <Preconditioner> trilinos-ilut </Preconditioner> </Linear_algebra>
+    <Tolerance> 1e-4 </Tolerance> <Max_iterations> 1000 </Max_iterations> <Krylov_space_dimension> 250 </Krylov_space_dimension>
+  </LS>
+  <!-- PETSc 빌드면 위 LS 대신 아래를 쓴다. ASM + 부분영역 MUMPS LU (fsils NS는 이 mesh에서 수렴하지 않았다), 옵션은 .petscrc
+  <LS type="GMRES">
     <Linear_algebra type="petsc"> <Preconditioner> petsc-jacobi </Preconditioner> </Linear_algebra>
     <Tolerance> 1e-4 </Tolerance> <Max_iterations> 600 </Max_iterations>
   </LS>
+  -->
   <Output type="Spatial"> <Velocity> true </Velocity> <Pressure> true </Pressure> <WSS> true </WSS> </Output>
+  <!-- 면마다 매 step 텍스트 출력(N-procs/B_NS_*.txt): 입출구 압력 평균과 유량. python 없이 RCR 확인용 -->
+  <Output type="Boundary_integral"> <Velocity> true </Velocity> <Pressure> true </Pressure> </Output>
   <!-- 입구: Greve 2006 Fig. 4B 쥐 파형, T 0.172 s, 평균 0.45 mL/s (inflow/inlet_flow.dat, scripts/make_inflow.py) -->
   <Add_BC name="inlet">
     <Type> Dir </Type>

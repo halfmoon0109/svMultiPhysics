@@ -81,15 +81,24 @@
     <Elasticity_modulus> 0.875e6 </Elasticity_modulus>
     <Poisson_ratio> 0.45 </Poisson_ratio>
   </Domain>
+  <!-- 선형해법 trilinos-ilut: 클러스터 빌드용(HANDOFF_3의 step 0·1, ASAtoCoW와 같은 전처리). FSI 고체 절점의 빈 압력 행은 trilinos가 대각 1로 채운다(trilinos_impl.cpp checkDiagonalIsZero).
+       로컬 표준 빌드에 Trilinos가 없어 여기서는 돌려 보지 못했다 -->
   <LS type="GMRES">
-    <!-- 옵션은 실행 폴더의 .petscrc (표준 빌드는 Configuration_file을 PETSc에 넘기지 않는다) -->
+    <Linear_algebra type="trilinos"> <Preconditioner> trilinos-ilut </Preconditioner> </Linear_algebra>
+    <Tolerance> 1e-4 </Tolerance> <Max_iterations> 1000 </Max_iterations> <Krylov_space_dimension> 250 </Krylov_space_dimension>
+  </LS>
+  <!-- PETSc 빌드면 위 LS 대신 아래를 쓴다. ASM + 부분영역 MUMPS LU + null pivot 검출, 옵션은 .petscrc
+  <LS type="GMRES">
     <Linear_algebra type="petsc"> <Preconditioner> petsc-jacobi </Preconditioner> </Linear_algebra>
     <Tolerance> 1e-4 </Tolerance> <Max_iterations> 600 </Max_iterations>
   </LS>
+  -->
   <Output type="Spatial">
     <Displacement> true </Displacement> <Velocity> true </Velocity> <Pressure> true </Pressure> <WSS> true </WSS>
     <Cauchy_stress> true </Cauchy_stress> <VonMises_stress> true </VonMises_stress>
   </Output>
+  <!-- 면마다 매 step 텍스트 출력(N-procs/B_FS_*.txt): 압력 평균, 유량, 변위 면 적분. python 없이 압력·유량·벽 팽창 확인용 -->
+  <Output type="Boundary_integral"> <Displacement> true </Displacement> <Velocity> true </Velocity> <Pressure> true </Pressure> </Output>
   <Output type="Alias"> <Displacement> FS_Displacement </Displacement> </Output>
   <!-- 입구: Greve 2006 Fig. 4B 쥐 파형, T 0.172 s, 평균 0.45 mL/s (inflow/inlet_flow.dat, scripts/make_inflow.py) -->
   <Add_BC name="inlet">

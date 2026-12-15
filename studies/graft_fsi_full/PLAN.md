@@ -108,6 +108,8 @@
 - `SVMP_VERSION=2026-12` 빌드 사용(MULF 포함)
 - **코드는 고치지 않은 표준 빌드를 쓰고 입력으로 우회한다.** 이 브랜치의 솔버 코드는 upstream 5977d9d와 같다
   (예전 코드 수정 커밋은 모두 되돌렸다). 우회는 모두 이 표준 빌드로 `checks/prestrain_tube/`에서 확인했다
+- `cases/`의 기본 LS는 `trilinos-ilut`(HANDOFF_3의 클러스터 입력과 같음). trilinos는 0 대각을 1로 채워 FSI 빈 압력 행을 처리한다
+  (`trilinos_impl.cpp` `checkDiagonalIsZero`). 로컬 빌드에 Trilinos가 없어 실행은 PETSc 블록(주석으로 같이 둠)으로만 확인했다
 - PETSc 옵션: XML `<Configuration_file>`은 전달되지 않는다. 실행 폴더의 `.petscrc`(또는 `PETSC_OPTIONS` 환경변수)로 넘긴다.
   struct 단독(Step A)은 접두사 없음, FSI처럼 방정식이 여러 개면 FSI 방정식 옵션 앞에 `-fs_`
 - FSI 선형해법(표준 빌드에서 확인): 고체 절점의 압력 행이 비어 있어 PETSc 자체 LU/ILU는 0 pivot으로 실패한다
@@ -125,7 +127,7 @@
 
 ## 7. 순서
 
-입력 초안은 `cases/`에 있다(실행 방법과 고칠 값은 `cases/README.md`). 진행 상태 요약은 `HANDOFF_4.md` 4절.
+입력 초안은 `cases/`에 있다(실행 방법과 고칠 값은 `cases/README.md`).
 
 1. thin-shell 기준값 재계산 (100 µm)
 2. 검증 5(짧은 관 prestrain·FSI)를 클러스터에서 먼저 돌려 우회·선형해법 확인, 검증 1·2 (Poiseuille, Lamé) — hex mesh 확인

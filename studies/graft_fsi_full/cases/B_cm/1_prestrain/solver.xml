@@ -66,11 +66,20 @@
     <Cauchy_stress> true </Cauchy_stress>
     <VonMises_stress> true </VonMises_stress>
   </Output>
+  <!-- 면마다 매 step 텍스트 출력(N-procs/B_ST_Displacement_flux.txt): 변위의 면 적분. python 없이 확인용 -->
+  <Output type="Boundary_integral"> <Displacement> true </Displacement> </Output>
+  <!-- 선형해법 trilinos-ilut: 클러스터 빌드용(HANDOFF_3의 step 0·1, ASAtoCoW와 같은 전처리). struct 단독. 반복해법이라 tolerance를 1e-6으로 낮춘다(HANDOFF_3 9-4).
+       로컬 표준 빌드에 Trilinos가 없어 여기서는 돌려 보지 못했다 -->
   <LS type="GMRES">
-    <!-- 옵션은 실행 폴더의 .petscrc (표준 빌드는 Configuration_file을 PETSc에 넘기지 않는다) -->
+    <Linear_algebra type="trilinos"> <Preconditioner> trilinos-ilut </Preconditioner> </Linear_algebra>
+    <Tolerance> 1e-6 </Tolerance> <Max_iterations> 2000 </Max_iterations> <Krylov_space_dimension> 250 </Krylov_space_dimension>
+  </LS>
+  <!-- PETSc 빌드면 위 LS 대신 아래를 쓴다. MUMPS 직접해법, 옵션은 .petscrc
+  <LS type="GMRES">
     <Linear_algebra type="petsc"> <Preconditioner> petsc-jacobi </Preconditioner> </Linear_algebra>
     <Tolerance> 1e-12 </Tolerance> <Max_iterations> 1000 </Max_iterations>
   </LS>
+  -->
   <!-- 벽 끝: 축방향 고정. fixx는 x, fixy는 y도 고정(강체 운동 제거, 반경 방향은 자유) -->
   <Add_BC name="end_in"> <Type> Dir </Type> <Value> 0.0 </Value> <Effective_direction> (0,0,1) </Effective_direction> <Zero_out_perimeter> false </Zero_out_perimeter> </Add_BC>
   <Add_BC name="end_out"> <Type> Dir </Type> <Value> 0.0 </Value> <Effective_direction> (0,0,1) </Effective_direction> <Zero_out_perimeter> false </Zero_out_perimeter> </Add_BC>
