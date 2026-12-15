@@ -109,7 +109,7 @@ python+VTK가 있는 곳에서 다시 저장한다(ParaView에서 binary로 저�
 읽지 못하면 Step B 로그에 `The file has no points`가 나온다.
 
 ```bash
-python ../../../../graft_fsi/scripts/resave.py 64-procs/result_015.vtu prestrain.vtu
+python ../../../scripts/resave.py 64-procs/result_015.vtu prestrain.vtu
 ```
 
 ```bash
@@ -129,7 +129,7 @@ cd cases/calib/1_prestrain && mpirun -np 64 svmultiphysics solver.xml > log.txt
 ```
 
 ```bash
-python ../../../../graft_fsi/scripts/resave.py 64-procs/result_015.vtu prestrain.vtu
+python ../../../scripts/resave.py 64-procs/result_015.vtu prestrain.vtu
 ```
 
 ```bash

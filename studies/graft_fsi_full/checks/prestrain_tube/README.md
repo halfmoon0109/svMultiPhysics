@@ -49,7 +49,7 @@ cd checks/prestrain_tube/A_struct && mpirun -np 1 svmultiphysics solver.xml > lo
 Step A 결과를 다시 저장한다. 클러스터에 python이 없으면 `result_008.vtu`를 가져와 python+VTK가 있는 곳에서 돌리고 `prestrain.vtu`를 다시 올린다.
 
 ```bash
-cd checks/prestrain_tube && python ../../../graft_fsi/scripts/resave.py A_struct/1-procs/result_008.vtu prestrain.vtu
+cd checks/prestrain_tube && python ../../scripts/resave.py A_struct/1-procs/result_008.vtu prestrain.vtu
 ```
 
 ```bash

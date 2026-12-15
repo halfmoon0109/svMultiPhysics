@@ -44,7 +44,7 @@
 ### prestress
 - MULF Prestrain (upstream #785, 표준 빌드에 포함). Step A: 고체 단독, 109 mmHg dead load, E\*.
   Step B: FSI, 고체 `Add_mesh`에 `Prestrain_file_path`(Step A 마지막 결과, `Prestrain_F_g0..7` 셀 배열)
-  - **Step A 결과는 다시 저장해서 넣는다**(`studies/graft_fsi/scripts/resave.py` 또는 ParaView binary 저장).
+  - **Step A 결과는 다시 저장해서 넣는다**(`scripts/resave.py` 또는 ParaView binary 저장).
     솔버가 쓰는 raw appended VTU를 VTK < 9.3.1 + expat ≥ 2.6 조합은 읽지 못한다(`The file has no points`).
     클러스터에 python이 없으므로 Step A 결과 파일만 내려받아 변환 후 올린다. 클러스터 빌드가 읽을 수 있으면 그대로 복사
   - Step A 제약(코드 확인): struct 방정식 1개, mesh 1개, `Follower_pressure_load false`, Dir 경계는 정상 0,

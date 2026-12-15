@@ -13,7 +13,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../graft_fsi/scripts"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../scripts"))
 import vtuio  # noqa: E402
 
 P0 = 14532.1                 # 109 mmHg in Pa (mm-g-s units)
