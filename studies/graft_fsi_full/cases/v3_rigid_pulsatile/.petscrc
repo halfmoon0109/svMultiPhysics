@@ -1,0 +1,14 @@
+# PETSc options for the fluid equation (single equation: no prefix).
+# PETSc reads .petscrc from the run directory; the stock build ignores <Configuration_file>.
+# Same solver as the FSI runs. fsils NS did not converge on this mesh (thin boundary-layer hexes).
+-ksp_type gmres
+-ksp_gmres_restart 200
+-ksp_pc_side right
+-ksp_rtol 1e-4
+-ksp_max_it 600
+-pc_type asm
+-pc_asm_overlap 1
+-sub_pc_type lu
+-sub_pc_factor_mat_solver_type mumps
+-sub_mat_mumps_icntl_24 1
+-ksp_reuse_preconditioner

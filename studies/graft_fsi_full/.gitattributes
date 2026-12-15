@@ -1,0 +1,2 @@
+# Small text inputs of this study (inflow waveform) are kept as plain files, not Git LFS.
+*.dat !filter !diff !merge text

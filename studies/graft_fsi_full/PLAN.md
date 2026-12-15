@@ -38,6 +38,8 @@
 - **보정 E\*는 재료별로 다시 맞춘다.** prestrain 후 접선 강성이 변형 수준에 따라 달라서
   (인계 문서: host 0.727 → 0.877 MPa, ST 4.07 → 4.18 MPa) 한 비율로 맞출 수 없다.
   인계 문서의 host E\* 0.877은 tet mesh 값이라 hex mesh에서 확인만 하고, CM·ST는 새로 맞춘다
+- coarse mesh(level 0.6) 보정 결과(표준 빌드, `cases/calib`): host 0.877 → 39.52 µm, CM 0.920 → 37.06 µm,
+  ST 5.75 → 4.61 µm. 초안 E\*는 host 0.875, CM 0.927, ST 5.75 MPa. level 1.0에서 다시 확인한다(`cases/README.md`)
 
 ### prestress
 - MULF Prestrain (upstream #785, 표준 빌드에 포함). Step A: 고체 단독, 109 mmHg dead load, E\*.
@@ -54,10 +56,14 @@
 
 ### 경계조건
 - 입구: Greve 2006(doi:10.1152/ajpheart.00274.2006) Fig. 4B 쥐 평균 파형의 모양을
-  T = 0.172 s, 평균 0.45 mL/s(평균 유속 0.34 m/s)로 스케일. 점이 12개라 Fourier 5–6 모드.
-  역류 없음 → OSI는 부차 지표. 속도 분포는 포물선(또는 Womersley, α ≈ 2.2)
-- 출구: RCR, 0D Windkessel로 109/156 mmHg에 맞춘 뒤 강체벽 해석으로 확인. 원위압 0, 초기압 109 mmHg.
-  `Backflow_stabilization_coefficient` 유지
+  T = 0.172 s, 평균 0.45 mL/s(평균 유속 0.34 m/s)로 스케일(`scripts/make_inflow.py`).
+  그림의 12점을 주기 PCHIP으로 잇고(Fourier로 직접 맞추면 점 사이가 흔들림), 파일에는 401점·64계수로 넣는다.
+  시간 0은 graft 중앙 압력 최소(이완기) 시점으로 옮겨 Step A의 109 mmHg에서 시작한다.
+  역류 없음 → OSI는 부차 지표. 속도 분포는 포물선(`Impose_flux`)
+- 출구: RCR. 관의 저항·관성을 넣은 0D 모델로 graft 중앙 109/156 mmHg에 맞췄다:
+  Rp 3.6478, Rd 32.8301 Pa·s/mm³, C 2.29539e-2 mm³/Pa(RdC 754 ms), 원위압 0, 초기 커패시터 압력 14072.1 Pa.
+  Rp/(Rp+Rd) = 0.10(Rp = 특성 임피던스 5.6이면 이 파형으로 맥압이 60 mmHg 이상). 강체벽 해석(검증 3)으로 확인.
+  `Backflow_stabilization_coefficient` 0.2
 - 벽 끝: 축방향 고정, end_*_fixx는 x, end_*_fixy는 y도 고정(강체 운동 제거, 반경 방향은 자유).
   인계 문서: 이 구속이 없으면 선형해법이 수렴하지 않음
 - 파동 반사: 파장 c·T ≈ 7 m/s × 0.172 s ≈ 1.2 m로 관 길이(17.5 mm)보다 훨씬 길어 관 안 반사는 무시할 수준.
@@ -110,11 +116,15 @@
   -fs_pc_type asm -fs_pc_asm_overlap 1 -fs_sub_pc_type lu -fs_sub_pc_factor_mat_solver_type mumps -fs_sub_mat_mumps_icntl_24 1
   -fs_ksp_reuse_preconditioner`. 짧은 관에서 GMRES 11–13회/해, 반복당 약 2 s(4코어).
   대안 fsils는 수렴하지만 GMRES 약 1,450회/해(반복당 23 s). 클러스터 trilinos-ilut(인계 문서)도 같은 빈 행 문제를 겪는지는 짧은 관으로 확인
+- 강체벽 유체 단독(검증 1·3)도 같은 PETSc 설정(접두사 없음)을 쓴다. fsils NS는 전체 길이 mesh(벽 쪽 첫 층 3 µm)에서 수렴하지 않았다.
+  `-ksp_reuse_preconditioner`는 첫 LU를 끝까지 쓴다. 로그의 lsIt가 커지면 지우고 restart에서 잇는다(`cases/README.md`)
 - **솔버는 NaN이나 선형해 실패가 나도 경고만 내고 정상 종료(exit 0)한다.** 선형해가 실패하면 해가 0으로 남아
   정지 상태 시험은 통과한 것처럼 보인다. 제출 스크립트에서 로그의 `has not converged`와 NaN을 검사한다
 - Step A 결과 재저장(prestress 절 참고). 이전 1/4 모델에서 `resave.py`가 필요했던 이유도 같다
 
 ## 7. 순서
+
+입력 초안은 `cases/`에 있다(실행 방법과 고칠 값은 `cases/README.md`).
 
 1. thin-shell 기준값 재계산 (100 µm)
 2. 검증 5(짧은 관 prestrain·FSI)를 클러스터에서 먼저 돌려 우회·선형해법 확인, 검증 1·2 (Poiseuille, Lamé) — hex mesh 확인

@@ -1,0 +1,10 @@
+Greve 2006 Fig. 4B (rat), digitized mL/min at t/T = 1/12..1: 15.9 13.0 9.0 95.8 117.8 80.1 43.3 13.4 4.5 11.2 10.5 15.7
+mean 35.85 mL/min (paper 35.7 +- 1.9); peak/mean 3.29
+scaled: T 0.172 s, mean 450.0 mm3/s, max 1478.7, min 56.5 mm3/s
+time zero moved to t/T = 0.2500 of the figure (graft-centre pressure minimum)
+Q(0) = 113.0 mm3/s
+
+RCR (Pa, mm3, s): Rp 3.6478  Rd 32.8301  C 2.29539e-02  (Rp/Rtot 0.1, Rd*C 754 ms)
+Initial_pressure (capacitor pressure at t = 0): 14072.1 Pa = 105.55 mmHg
+0D graft centre: 109.0/156.0 mmHg, mean 124.6; P(0) 109.0
+0D outlet:       108.6/151.5 mmHg, mean 123.1; P(0) 108.6

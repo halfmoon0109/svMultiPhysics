@@ -1,0 +1,15 @@
+# PETSc options for the FSI equation (fs_ prefix: the run also has a mesh equation).
+# PETSc reads .petscrc from the run directory; the stock build ignores <Configuration_file>.
+# Solid nodes leave empty pressure rows in the FSI matrix: MUMPS subdomain LU with null-pivot
+# detection (icntl_24) handles them (PETSc's own LU fails on a zero pivot; its shifts are refused for BAIJ).
+-fs_ksp_type gmres
+-fs_ksp_gmres_restart 200
+-fs_ksp_pc_side right
+-fs_ksp_rtol 1e-4
+-fs_ksp_max_it 600
+-fs_pc_type asm
+-fs_pc_asm_overlap 1
+-fs_sub_pc_type lu
+-fs_sub_pc_factor_mat_solver_type mumps
+-fs_sub_mat_mumps_icntl_24 1
+-fs_ksp_reuse_preconditioner
