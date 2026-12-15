@@ -599,7 +599,10 @@ void VtkVtpData::write() const {
   auto writer = vtkSmartPointer<vtkXMLPolyDataWriter>::New();
   writer->SetInputDataObject(vtk_polydata);
   writer->SetFileName(file_name_.c_str());
-  writer->SetEncodeAppendedData(false);
+  // Inline binary (base64), not raw appended data: VTK readers older than 9.3.1 that use
+  // expat >= 2.6 fail to parse raw appended data, also in files they wrote themselves, and
+  // results are read back as input (prestrain, initial values).
+  writer->SetDataModeToBinary();
   writer->SetCompressionLevel(2);
 
   const int status = writer->Write();
@@ -684,7 +687,10 @@ void VtkVtuData::write() const {
   auto writer = vtkSmartPointer<vtkXMLUnstructuredGridWriter>::New();
   writer->SetInputDataObject(vtk_ugrid);
   writer->SetFileName(file_name_.c_str());
-  writer->SetEncodeAppendedData(false);
+  // Inline binary (base64), not raw appended data: VTK readers older than 9.3.1 that use
+  // expat >= 2.6 fail to parse raw appended data, also in files they wrote themselves, and
+  // results are read back as input (prestrain, initial values).
+  writer->SetDataModeToBinary();
   writer->SetCompressionLevel(2);
 
   const int status = writer->Write();
