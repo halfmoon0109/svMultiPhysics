@@ -81,11 +81,14 @@
     <Elasticity_modulus> 0.875e6 </Elasticity_modulus>
     <Poisson_ratio> 0.45 </Poisson_ratio>
   </Domain>
-  <!-- 선형해법 trilinos-ilut: 클러스터 빌드용(HANDOFF_3의 step 0·1, ASAtoCoW와 같은 전처리). FSI 고체 절점의 빈 압력 행은 trilinos가 대각 1로 채운다(trilinos_impl.cpp checkDiagonalIsZero).
-       로컬 표준 빌드에 Trilinos가 없어 여기서는 돌려 보지 못했다 -->
+  <!-- 선형해법 fsils: 클러스터 빌드용. Trilinos 전처리는 이 FSI 행렬에서 쓸 수 있는 것이 없었다(로컬 Trilinos 18 빌드, 표준 코드, 전체 mesh):
+       trilinos-ilut·ilu·riluk는 fill/drop 값이 Schwarz 안쪽 ILU에 전달되지 않아(inner sublist가 아님) 기본값으로 돌고 잔차가 줄지 않는다.
+       trilinos-ml은 발산한다. mueluOptions.xml로 ILUT·RILUK(1)을 제대로 넘기면 짧은 관에서는 수렴했지만 전체 mesh에서는 zero pivot으로 깨졌다.
+       fsils(행·열 대각 스케일, trilinos-diagonal과 잔차가 같다)는 느리지만 줄어든다: 전체 mesh 4코어에서 2,500회/해에 잔차 약 5e-3, Newton 반복당 약 7.5분.
+       fsils의 Max_iterations는 재시작 횟수다(최대 10 x 250 = 2,500회) -->
   <LS type="GMRES">
-    <Linear_algebra type="trilinos"> <Preconditioner> trilinos-ilut </Preconditioner> </Linear_algebra>
-    <Tolerance> 1e-4 </Tolerance> <Max_iterations> 1000 </Max_iterations> <Krylov_space_dimension> 250 </Krylov_space_dimension>
+    <Linear_algebra type="fsils"> <Preconditioner> fsils </Preconditioner> </Linear_algebra>
+    <Tolerance> 1e-4 </Tolerance> <Max_iterations> 10 </Max_iterations> <Krylov_space_dimension> 250 </Krylov_space_dimension>
   </LS>
   <!-- PETSc 빌드면 위 LS 대신 아래를 쓴다. ASM + 부분영역 MUMPS LU + null pivot 검출, 옵션은 .petscrc
   <LS type="GMRES">

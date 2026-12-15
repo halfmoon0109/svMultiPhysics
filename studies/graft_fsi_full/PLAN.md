@@ -108,8 +108,9 @@
 - `SVMP_VERSION=2026-12` 빌드 사용(MULF 포함)
 - **코드는 고치지 않은 표준 빌드를 쓰고 입력으로 우회한다.** 이 브랜치의 솔버 코드는 upstream 5977d9d와 같다
   (예전 코드 수정 커밋은 모두 되돌렸다). 우회는 모두 이 표준 빌드로 `checks/prestrain_tube/`에서 확인했다
-- `cases/`의 기본 LS는 `trilinos-ilut`(HANDOFF_3의 클러스터 입력과 같음). trilinos는 0 대각을 1로 채워 FSI 빈 압력 행을 처리한다
-  (`trilinos_impl.cpp` `checkDiagonalIsZero`). 로컬 빌드에 Trilinos가 없어 실행은 PETSc 블록(주석으로 같이 둠)으로만 확인했다
+- `cases/`의 LS(클러스터 trilinos 빌드): struct `trilinos-ml`, 유체 `trilinos-ilut`, FSI fsils GMRES. 로컬 Trilinos 18 + 표준 코드로 확인했다
+  (`cases/README.md` 선형해법). 처음 둔 `trilinos-ilut`는 클러스터 Step A에서 잔차가 전혀 줄지 않았다. 표준 코드는 ILU의 fill·drop 값을
+  Schwarz 안쪽 sublist에 넣지 않아 Ifpack2가 무시하고 기본값으로 돈다. 유체는 되지만 고체·FSI는 안 된다
 - PETSc 옵션: XML `<Configuration_file>`은 전달되지 않는다. 실행 폴더의 `.petscrc`(또는 `PETSC_OPTIONS` 환경변수)로 넘긴다.
   struct 단독(Step A)은 접두사 없음, FSI처럼 방정식이 여러 개면 FSI 방정식 옵션 앞에 `-fs_`
 - FSI 선형해법(표준 빌드에서 확인): 고체 절점의 압력 행이 비어 있어 PETSc 자체 LU/ILU는 0 pivot으로 실패한다
@@ -117,7 +118,7 @@
   `-fs_ksp_type gmres -fs_ksp_gmres_restart 200 -fs_ksp_pc_side right -fs_ksp_rtol 1e-4 -fs_ksp_max_it 600
   -fs_pc_type asm -fs_pc_asm_overlap 1 -fs_sub_pc_type lu -fs_sub_pc_factor_mat_solver_type mumps -fs_sub_mat_mumps_icntl_24 1`
   (짧은 관 확인에서는 `-fs_ksp_reuse_preconditioner`도 썼다). 짧은 관에서 GMRES 11–13회/해, 반복당 약 2 s(4코어).
-  대안 fsils는 수렴하지만 GMRES 약 1,450회/해(반복당 23 s). 클러스터 trilinos-ilut(인계 문서)도 같은 빈 행 문제를 겪는지는 짧은 관으로 확인
+  대안 fsils는 수렴하지만 GMRES 약 1,450회/해(반복당 23 s). 클러스터 빌드에는 PETSc가 없어 FSI는 fsils로 둔다(Trilinos 전처리는 위와 같이 안 됨)
 - 강체벽 유체 단독(검증 1·3)도 같은 PETSc 설정(접두사 없음)을 쓴다. fsils NS는 전체 길이 mesh(벽 쪽 첫 층 3 µm)에서 수렴하지 않았다.
   LU 재사용(`-ksp_reuse_preconditioner`)은 첫 LU를 끝까지 쓴다. 맥동 유동에서는 GMRES가 계속 늘어(coarse v3: 75 step에 13 → 60회)
   v3·FSI에서는 끄고, 정상 유동인 v1에서만 켰다. 끄면 FSI 결합 반복당 비용이 coarse 4코어에서 약 10배(`cases/README.md`)

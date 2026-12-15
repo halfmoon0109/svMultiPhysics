@@ -13,14 +13,27 @@
 
 세 케이스는 graft(DOMAIN_ID 2)의 E\*만 다르다.
 
-**선형해법**: 기본 LS는 `trilinos-ilut`다. HANDOFF_3의 클러스터 입력(step 0·1, ASAtoCoW)과 같은 전처리이며, 클러스터 빌드에 Trilinos가 있기 때문이다.
-mesh 방정식만 fsils CG다. 각 LS 바로 아래에는 PETSc 블록이 주석으로 있다. PETSc 빌드에서 돌릴 때는 두 블록을 바꾸면 되고, 옵션은 같은 폴더의 `.petscrc`에 있다
-(표준 빌드는 XML의 `<Configuration_file>`을 PETSc에 넘기지 않는다. `PETSC_OPTIONS` 환경변수도 된다).
-- 로컬 표준 빌드에는 Trilinos가 없어 **trilinos 블록은 여기서 돌려 보지 못했다.** 아래 coarse 시험은 모두 PETSc 블록으로 한 것이다
-- FSI 행렬에서 고체 절점의 압력 행은 비어 있다. trilinos는 ILUT 전과 Jacobi 스케일링에서 0 대각을 1로 채우므로 그대로 된다(`trilinos_impl.cpp` `checkDiagonalIsZero`, `constructJacobiScaling`).
-  PETSc는 MUMPS `icntl_24`가 필요하다. RCR 결합항은 두 해법 모두 넣는다
-- tolerance: struct(Step A, calib)는 1e-6(반복해법이라 낮춤, HANDOFF_3 9-4), FSI·유체는 1e-4. GMRES Krylov 250, 최대 2000/1000회
-- 클러스터에서 처음 돌릴 때 로그 오른쪽 `[lsIt dB %t]`를 본다. lsIt가 최대값에 닿거나 `has not converged`가 나오면 tolerance·반복 수를 조정하거나 PETSc로 바꾼다
+**선형해법**: 클러스터 빌드(trilinos 구성)용이다. 로컬에서 같은 Trilinos 18과 고치지 않은 표준 코드로 level 1.0 mesh, 4코어로 확인했다.
+
+| 방정식 | LS | 로컬 확인 |
+|---|---|---|
+| struct (Step A, calib) | `trilinos-ml`, GMRES 1e-6, 최대 2,000회 | 670–1,000회/해로 수렴. `trilinos-ilut`·`riluk0`는 2,000회에도 잔차가 그대로(클러스터 Step A 로그도 같음) |
+| 유체 (v1, v3) | `trilinos-ilut`, GMRES 1e-4, 최대 1,000회 | v1 3 step: 52–77회/해 |
+| FSI (`2_fsi`) | fsils GMRES 1e-4, 재시작 10 × Krylov 250(최대 2,500회) | 줄지만 느림: 2,500회/해에 잔차 약 5e-3, Newton 반복당 약 7.5분 |
+| mesh | fsils CG 1e-8 | |
+
+- 표준 코드의 `trilinos-ilut`·`trilinos-ilu`·`trilinos-riluk0/1`은 fill·drop 값을 Schwarz 파라미터 목록 맨 위에 둔다. Ifpack2는 안쪽 ILU에
+  `schwarz: inner preconditioner parameters` sublist만 넘기므로 이 값들은 무시되고 ILU가 기본값으로 돈다
+  (`trilinos_impl.cpp` `setPreconditioner`, Ifpack2 `AdditiveSchwarz::innerPrecParams`). 유체는 이것으로 되지만 고체·FSI는 안 된다
+- FSI에서 `trilinos-ml`은 발산한다. `trilinos-ml`은 실행 폴더에 `mueluOptions.xml`이 있으면 그 파일로 전처리를 만든다. 이 파일로 ILUT(fill 2, drop 1e-2)이나
+  RILUK(1)을 제대로 넘기면 짧은 관(3 mm) FSI는 120–180회/해로 수렴했지만, 전체 mesh에서는 ILU에 zero pivot이 생겨(NaN) 쓸 수 없었다.
+  부분영역 정확 LU(KLU2)는 고체에서 65–112회/해로 수렴했지만 분해가 4코어에서 해마다 7분이 걸렸다
+- 그래서 FSI는 fsils다(`trilinos-diagonal`과 잔차가 같다). fsils GMRES의 `Max_iterations`는 재시작 횟수이고, 로그의 LS dB는 마지막 재시작 한 번의 감소량이다.
+  전체 감소량은 첫 괄호의 네 번째 열(`R/Ri`)이다. 2,500회에 닿으면 `has not converged` 경고가 나지만 Newton은 계속 줄어든다
+- 각 LS 바로 아래에는 PETSc 블록이 주석으로 있다. PETSc가 들어간 빌드라면 FSI는 PETSc 블록(ASM + 부분영역 MUMPS LU, 짧은 관 11–13회/해)이 훨씬 빠르다.
+  옵션은 같은 폴더의 `.petscrc`에 있다(표준 빌드는 XML의 `<Configuration_file>`을 PETSc에 넘기지 않는다. `PETSC_OPTIONS` 환경변수도 된다).
+  FSI 행렬은 고체 절점의 압력 행이 비어 있어 PETSc는 MUMPS `icntl_24`가 필요하다. RCR 결합항은 모든 해법에 들어간다
+- 클러스터에서 처음 돌릴 때 로그 오른쪽 `[lsIt dB %t]`를 본다. trilinos LS가 최대 반복에 닿거나 `has not converged`가 나오면 해가 틀린 것이다(솔버는 그래도 정상 종료한다)
 
 ## mesh
 
@@ -197,6 +210,8 @@ coarse mesh(level 0.6)에서 얻은 값(표준 빌드, 4코어). 초안 E\*는 �
   coarse C_st 5 step에서 입구 면 110–118 mmHg, graft 중앙 109.0–109.5 mmHg
 
 ## coarse mesh 시험 (표준 빌드, 4코어, PETSc 블록)
+
+이 표는 PETSc 블록으로 한 것이다. 클러스터 LS(trilinos·fsils)의 확인은 위 선형해법 표에 있다.
 
 level 0.6 mesh(고체 21,000 절점, 유체 46,375 절점)에서 단계별로 실행만 확인했다. 미수렴 경고와 NaN은 모두 0이다.
 `Boundary_integral` 출력은 calib/2_inflate, v3 3 step, C_st/2_fsi 2 step으로 확인했다.
