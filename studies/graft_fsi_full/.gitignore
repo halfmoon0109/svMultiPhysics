@@ -9,3 +9,4 @@ cases/**/log.txt
 cases/**/prestrain.vtu
 cases/**/STOP_SIM
 cases/**/*.out
+cases/**/*.sbatch
