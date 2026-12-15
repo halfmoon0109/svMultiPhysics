@@ -123,6 +123,19 @@ python ../../../scripts/resave.py 64-procs/result_015.vtu prestrain.vtu
 sbatch cases/C_st/2_fsi/svmultiphysics.sbatch
 ```
 
+**이어서 제출(`submit_chain.sh`)**: `graft_fsi_full` 폴더에서 케이스 폴더 이름을 주면 Step A → Step B를 SLURM 의존성(`afterok`)으로 묶어 제출한다.
+각 폴더의 `svmultiphysics.sbatch`를 그대로 쓰고 `--chdir`만 실제 위치로 넘기며, Step B 작업은 시작할 때 `result_015.vtu`를 `prestrain.vtu`로 복사한다
+(더 새 `prestrain.vtu`가 있으면 그대로 둔다). Step A가 실패하면 Step B는 취소된다. `AFTER=<작업 번호>`를 주면 그 작업이 정상 종료한 뒤 시작한다.
+E\*·RCR을 정하는 calib·v3와 본 계산은 나눠서 제출한다.
+
+```bash
+./submit_chain.sh calib v3_rigid_pulsatile
+```
+
+```bash
+./submit_chain.sh A_host B_cm C_st
+```
+
 `2_fsi`는 3000 step(3주기, dt = T/1000)이고 1000 step 이후 10 step마다 저장한다(주기당 100장, 2·3주기). restart 파일은 1000 step마다 남는다.
 이어서 돌리려면 `<Continue_previous_simulation> 1`로 바꾸고 `Number_of_time_steps`를 늘린다. 중간에 멈추려면 실행 폴더에 `STOP_SIM` 파일을 만든다.
 
