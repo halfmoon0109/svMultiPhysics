@@ -21,6 +21,24 @@
 
 namespace struct_ns {
 
+namespace {
+
+/// @brief Normalize each nonzero column of m in place. A zero column, a fiber
+/// direction the mesh does not define (e.g. an isotropic material without fibers),
+/// stays zero instead of becoming 0/0 = NaN.
+template <typename Derived>
+void normalize_nonzero_columns(Eigen::MatrixBase<Derived>& m)
+{
+  for (Eigen::Index c = 0; c < m.cols(); c++) {
+    const double n = m.col(c).norm();
+    if (n > 0.0) {
+      m.col(c) /= n;
+    }
+  }
+}
+
+}  // namespace
+
 void b_struct_2d(const ComMod& com_mod, const int eNoN, const double w, const Vector<double>& N, 
     const Array<double>& Nx, const Array<double>& dl, const Vector<double>& hl, const Vector<double>& nV, 
     Array<double>& lR, Array3<double>& lK)
@@ -432,7 +450,8 @@ void struct_2d(ComMod &com_mod, CepMod &cep_mod, const int eNoN,
     vx = vx * F0;
     Nxm = F0.transpose() * Nxm;
     // Fibers are pulled back and normalized in the unloaded configuration.
-    pulled_back_fibers = (F0.inverse() * fibers).colwise().normalized();
+    pulled_back_fibers = F0.inverse() * fibers;
+    normalize_nonzero_columns(pulled_back_fibers);
   }
   const mat_models::FiberRef<2> fibers0 =
       prestrained ? mat_models::FiberRef<2>(pulled_back_fibers) : fibers;
@@ -627,7 +646,8 @@ void struct_3d(ComMod &com_mod, CepMod &cep_mod, const int eNoN,
     vx = vx * F0;
     Nxm = F0.transpose() * Nxm;
     // Fibers are pulled back and normalized in the unloaded configuration.
-    pulled_back_fibers = (F0.inverse() * fibers).colwise().normalized();
+    pulled_back_fibers = F0.inverse() * fibers;
+    normalize_nonzero_columns(pulled_back_fibers);
   }
   const mat_models::FiberRef<3> fibers0 =
       prestrained ? mat_models::FiberRef<3>(pulled_back_fibers) : fibers;
