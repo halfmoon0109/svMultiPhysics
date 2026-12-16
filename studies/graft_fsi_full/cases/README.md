@@ -1,7 +1,7 @@
 # 본 계산 입력 초안 (`cases/`)
 
 `PLAN.md`의 결정을 반영한 solver.xml 초안이다. **고치지 않은 표준 빌드**(upstream 5977d9d, 클러스터 `SVMP_VERSION=2026-12`)를 기준으로 했고
-(FSI `2_fsi`만 같은 소스를 PETSc로 빌드한 `SVMP_VERSION=2026-12-petsc`, 아래 PETSc 빌드),
+(FSI `2_fsi`만 같은 소스를 PETSc로 빌드한 `SVMP_VERSION=2026-12-petsc`, 아래 실행의 PETSc 빌드),
 우회 방법은 `checks/prestrain_tube/README.md`와 같다. 값을 바꿀 곳은 XML 안에 `수정:` 주석으로 표시했다.
 
 | 폴더 | 내용 |
@@ -16,7 +16,7 @@
 
 **선형해법**: 클러스터 빌드(trilinos 구성, Trilinos 16.0.0)용이다. 로컬에서는 고치지 않은 표준 코드 + Trilinos 18로 level 1.0 mesh, 4코어로 확인했다.
 Trilinos 버전에 따라 동작이 다를 수 있어 trilinos는 유체에만 쓰고, 고체는 Trilinos와 상관없는 fsils로 둔다.
-FSI는 Trilinos·fsils로 쓸 만한 것이 없어 PETSc 구성 빌드(`build_petsc.sh`)로 돌린다.
+FSI는 Trilinos·fsils로 쓸 만한 것이 없어 PETSc 구성 빌드(`SVMP_VERSION=2026-12-petsc`, 아래 실행)로 돌린다.
 
 | 방정식 | LS | 로컬 확인 |
 |---|---|---|
@@ -166,17 +166,13 @@ Step A가 이미 끝났으면 `<케이스>/2_fsi`를 주어 Step B만 제출한�
 ./submit_chain.sh A_host/2_fsi B_cm/2_fsi C_st/2_fsi
 ```
 
-**PETSc 빌드(`build_petsc.sh`)**: FSI용. PETSc 3.26.1(upstream Docker와 같은 버전)을 MUMPS·ScaLAPACK·METIS·ParMETIS·OpenBLAS와 함께
-`$HOME/build/petsc-3.26.1`에 설치하고, 기존 빌드와 같은 소스·컴파일러·VTK 설정(기존 `CMakeCache.txt`에서 읽는다)으로 기존 build 폴더 옆
-`build-petsc`에 Trilinos 없이 PETSc 구성으로 빌드한다. 기존 빌드는 건드리지 않는다. 마지막에 `$HOME/build/svmultiphysics_env_2026-12-petsc.sh`를 만든다
-(기존 env를 그대로 부르고 `SVMP_HOME`만 바꾼다). configure가 gitlab.com, github.com, bitbucket.org, mumps-solver.org(또는 web.cels.anl.gov)에서
-내려받으므로 로그인 노드에서 돌린다. 처음에 컴파일러·cmake·접속 확인을 찍는다. 다시 돌리면 끝난 단계는 건너뛴다.
-
-```bash
-nohup bash build_petsc.sh > build_petsc.log 2>&1 &
-```
-
-끝나면 로그 마지막 `--version`에 `configuration petsc`가 나와야 한다.
+**PETSc 빌드(`SVMP_VERSION=2026-12-petsc`)**: FSI용. 클러스터에서 따로 빌드했다(2026-12-16). 소스는 `2026-12`와 같은 commit 108abee이고
+선형대수 구성만 다르다(`configuration petsc`, Trilinos 없음): PETSc 3.26.1(최적화) + MUMPS 5.9.1(ScaLAPACK 2.2.3, METIS, ParMETIS) + OpenBLAS 0.3.34
+(단일 스레드, env가 `OPENBLAS_NUM_THREADS=1`). 입력의 `<Linear_algebra type>`과 빌드가 맞지 않으면 시작하자마자
+`has not been built with ...` 오류로 멈춘다. `2_fsi`는 `petsc`(+ mesh 방정식 fsils)라 이 빌드로, 나머지는 `2026-12`로 돌린다.
+PETSc는 현재 폴더의 `.petscrc`를 읽는다(sbatch의 `--chdir`가 실행 폴더다). 옵션이 실제로 쓰였는지 보려면 짧은 시험에서만
+`.petscrc`에 `-fs_ksp_view`를 넣는다(FSI 옵션은 `fs_` 접두사가 붙는다. 매 선형해마다 출력하므로 본 계산에서는 뺀다).
+본 계산에서는 로그 오른쪽 `lsIt`가 수십 회면 ASM + MUMPS가 쓰인 것이다(옵션이 안 읽히면 XML의 Jacobi로 돌아 600회에 닿거나 실패한다).
 
 `2_fsi`는 3000 step(3주기, dt = T/1000)이고 1000 step 이후 10 step마다 저장한다(주기당 100장, 2·3주기). restart 파일은 1000 step마다 남는다.
 이어서 돌리려면 `<Continue_previous_simulation> 1`로 바꾸고 `Number_of_time_steps`를 늘린다. 중간에 멈추려면 실행 폴더에 `STOP_SIM` 파일을 만든다.
