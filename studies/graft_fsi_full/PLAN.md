@@ -113,7 +113,7 @@
   내장 `trilinos-ml`은 Trilinos 16 MueLu가 설정 하나(`aggregation: strength-of-connection: measure`)를 거부해 클러스터에서 바로 멈췄다
   (`cases/README.md` 선형해법). 처음 둔 `trilinos-ilut`는 클러스터 Step A에서 잔차가 전혀 줄지 않았다. 표준 코드는 ILU의 fill·drop 값을
   Schwarz 안쪽 sublist에 넣지 않아 Ifpack2가 무시하고 기본값으로 돈다. 유체는 되지만 고체·FSI는 안 된다
-- PETSc 옵션: XML `<Configuration_file>`은 전달되지 않는다. 실행 폴더의 `.petscrc`(또는 `PETSC_OPTIONS` 환경변수)로 넘긴다.
+- PETSc 옵션: XML `<Configuration_file>`은 전달되지 않는다. 실행 폴더의 `petscrc`(PETSc는 `.petscrc`와 점 없는 `petscrc`를 둘 다 읽는다. 숨김 파일이 업로드에서 빠져 점 없는 이름을 쓴다. 또는 `PETSC_OPTIONS` 환경변수)로 넘긴다.
   struct 단독(Step A)은 접두사 없음, FSI처럼 방정식이 여러 개면 FSI 방정식 옵션 앞에 `-fs_`
 - FSI 선형해법(표준 빌드에서 확인): 고체 절점의 압력 행이 비어 있어 PETSc 자체 LU/ILU는 0 pivot으로 실패한다
   (BAIJ 행렬이라 `shift_type nonzero`도 거부됨). ASM 부분영역을 MUMPS로 풀고 null pivot 검출을 켠다:

@@ -15,9 +15,9 @@
 | 문제 | 우회 | 넣은 곳 |
 |---|---|---|
 | 섬유 없는 재료 + prestrain이면 첫 step부터 NaN (`sv_struct.cpp`의 섬유 정규화 0/0) | 고체 `Add_mesh`에 `<Fiber_direction_constant> (0,0,1)`. neoHookean은 섬유를 쓰지 않아 결과는 같다 | A, B 모두 |
-| XML `<Configuration_file>`이 PETSc에 전달되지 않음 | 실행 폴더의 `.petscrc`(PETSc가 시작할 때 읽는다). 방정식이 여러 개인 FSI는 옵션 앞에 `-fs_` | 각 폴더 `.petscrc` |
+| XML `<Configuration_file>`이 PETSc에 전달되지 않음 | 실행 폴더의 `petscrc`(점 없이. PETSc가 시작할 때 `.petscrc`와 함께 읽는다). 방정식이 여러 개인 FSI는 옵션 앞에 `-fs_` | 각 폴더 `petscrc` |
 | 솔버가 쓴 결과 VTU(raw appended)를 다시 읽지 못함(`The file has no points`). VTK < 9.3.1 + expat ≥ 2.6 조합의 문제 | Step A 결과를 python+VTK로 다시 저장(`resave.py`)하거나 ParaView에서 binary로 저장 | `prestrain.vtu` |
-| FSI 행렬에서 고체 절점의 압력 행이 비어 있어 LU가 0 pivot으로 실패 | ASM 부분영역 LU를 MUMPS로 풀고 null pivot 검출: `-fs_sub_pc_factor_mat_solver_type mumps -fs_sub_mat_mumps_icntl_24 1` | `B_*/.petscrc` |
+| FSI 행렬에서 고체 절점의 압력 행이 비어 있어 LU가 0 pivot으로 실패 | ASM 부분영역 LU를 MUMPS로 풀고 null pivot 검출: `-fs_sub_pc_factor_mat_solver_type mumps -fs_sub_mat_mumps_icntl_24 1` | `B_*/petscrc` |
 
 - PETSc 자체 LU에 `-fs_sub_pc_factor_shift_type nonzero`를 주면 `Only MAT_SHIFT_NONE and MAT_SHIFT_INBLOCKS are supported for BAIJ matrix`로 거부된다.
   `inblocks`도 PC가 실패했다. 둘 다 선형해가 0으로 남는데 **솔버는 경고만 내고 계속 돈다.**

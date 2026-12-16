@@ -22,7 +22,7 @@ FSI는 Trilinos·fsils로 쓸 만한 것이 없어 PETSc 구성 빌드(`SVMP_VER
 |---|---|---|
 | struct (Step A, calib) | fsils GMRES 1e-6, 재시작 2,000 × Krylov 250 | 1,000–3,000회/해로 1e-6 수렴(1 step 223 s). Newton 잔차는 `trilinos-ml`과 같음 |
 | 유체 (v1, v3) | `trilinos-ilut`, GMRES 1e-4, 최대 1,000회 | v1 3 step: 52–77회/해 |
-| FSI (`2_fsi`) | PETSc GMRES 1e-4, 최대 600회, ASM(overlap 1) + 부분영역 MUMPS LU(`.petscrc`). **PETSc 빌드** | 짧은 관 16분할: 42–52회/해, Newton 3회에 −61 dB |
+| FSI (`2_fsi`) | PETSc GMRES 1e-4, 최대 600회, ASM(overlap 1) + 부분영역 MUMPS LU(`petscrc`). **PETSc 빌드** | 짧은 관 16분할: 42–52회/해, Newton 3회에 −61 dB |
 | FSI 대안(주석) | fsils GMRES 1e-4, 재시작 10 × Krylov 250(최대 2,500회). 기존 빌드로 돈다 | 줄지만 느림: 전체 mesh 2,500회/해에 잔차 약 5e-3, Newton 반복당 약 7.5분. 짧은 관 502회/해에 7e-2, Newton 3회에 −15 dB |
 | mesh | fsils CG 1e-8 | |
 
@@ -41,7 +41,8 @@ FSI는 Trilinos·fsils로 쓸 만한 것이 없어 PETSc 구성 빌드(`SVMP_VER
   Newton 1-3에서 Ri/R1 8.4e-4였다. 4분할과 전체 mesh는 부분영역 LU가 커서 로컬 메모리(15 GB)를 넘었다. 분할이 많을수록 부분영역이 작아져 메모리가 준다.
   전체 mesh 64분할 반복 수는 클러스터 첫 실행에서 확인한다(로그 오른쪽 `lsIt`가 600이면 최대 반복에 닿은 것이다)
 - 고체·유체 LS 바로 아래에는 PETSc 블록이 주석으로 있다. FSI는 반대로 PETSc가 켜져 있고 fsils가 주석이다.
-  옵션은 같은 폴더의 `.petscrc`에 있다(표준 빌드는 XML의 `<Configuration_file>`을 PETSc에 넘기지 않는다. `PETSC_OPTIONS` 환경변수도 된다).
+  옵션은 같은 폴더의 `petscrc`에 있다(PETSc는 시작할 때 현재 폴더의 `.petscrc`와 `petscrc`를 둘 다 읽는다. 점으로 시작하는 숨김 파일은
+  Windows나 업로드 도구에서 빠지기 쉬워 점 없는 이름을 쓴다. 표준 빌드는 XML의 `<Configuration_file>`을 PETSc에 넘기지 않는다. `PETSC_OPTIONS` 환경변수도 된다).
   FSI 행렬은 고체 절점의 압력 행이 비어 있어 PETSc는 MUMPS `icntl_24`가 필요하다. RCR 결합항은 모든 해법에 들어간다
 - 클러스터에서 처음 돌릴 때 로그 오른쪽 `[lsIt dB %t]`를 본다. trilinos LS가 최대 반복에 닿거나 `has not converged`가 나오면 해가 틀린 것이다(솔버는 그래도 정상 종료한다)
 
@@ -170,8 +171,8 @@ Step A가 이미 끝났으면 `<케이스>/2_fsi`를 주어 Step B만 제출한�
 선형대수 구성만 다르다(`configuration petsc`, Trilinos 없음): PETSc 3.26.1(최적화) + MUMPS 5.9.1(ScaLAPACK 2.2.3, METIS, ParMETIS) + OpenBLAS 0.3.34
 (단일 스레드, env가 `OPENBLAS_NUM_THREADS=1`). 입력의 `<Linear_algebra type>`과 빌드가 맞지 않으면 시작하자마자
 `has not been built with ...` 오류로 멈춘다. `2_fsi`는 `petsc`(+ mesh 방정식 fsils)라 이 빌드로, 나머지는 `2026-12`로 돌린다.
-PETSc는 현재 폴더의 `.petscrc`를 읽는다(sbatch의 `--chdir`가 실행 폴더다). 옵션이 실제로 쓰였는지 보려면 짧은 시험에서만
-`.petscrc`에 `-fs_ksp_view`를 넣는다(FSI 옵션은 `fs_` 접두사가 붙는다. 매 선형해마다 출력하므로 본 계산에서는 뺀다).
+PETSc는 현재 폴더의 `petscrc`를 읽는다(sbatch의 `--chdir`가 실행 폴더다). 옵션이 실제로 쓰였는지 보려면 짧은 시험에서만
+`petscrc`에 `-fs_ksp_view`를 넣는다(FSI 옵션은 `fs_` 접두사가 붙는다. 매 선형해마다 출력하므로 본 계산에서는 뺀다).
 본 계산에서는 로그 오른쪽 `lsIt`가 수십 회면 ASM + MUMPS가 쓰인 것이다(옵션이 안 읽히면 XML의 Jacobi로 돌아 600회에 닿거나 실패한다).
 
 `2_fsi`는 3000 step(3주기, dt = T/1000)이고 1000 step 이후 10 step마다 저장한다(주기당 100장, 2·3주기). restart 파일은 1000 step마다 남는다.
@@ -261,7 +262,7 @@ level 1.0 mesh는 절점이 약 4.3배다. 결과 파일은 coarse에서 한 장
 - 유체 초기 압력은 `<Initial_homogeneous_pressure> 14532.1`(109 mmHg)이다. 파일이 필요 없다
 - 고체 `Add_mesh`의 `<Fiber_direction_constant> (0,0,1)`은 표준 빌드의 prestrain NaN 우회다. 지우지 않는다
 - 벽 끝: 축방향 고정, `end_*_fixx`는 x, `end_*_fixy`는 y도 고정(강체 운동 제거)
-- PETSc 블록을 쓸 때(`.petscrc`): FSI(`-fs_` 접두사)와 v1·v3(접두사 없음)는 GMRES + ASM, 부분영역 MUMPS LU, null pivot 검출(`icntl_24`).
+- PETSc 블록을 쓸 때(`petscrc`): FSI(`-fs_` 접두사)와 v1·v3(접두사 없음)는 GMRES + ASM, 부분영역 MUMPS LU, null pivot 검출(`icntl_24`).
   FSI는 고체 절점의 빈 압력 행 때문에 이렇게 해야 한다. Step A·calib는 MUMPS 직접해법
 - 강체벽 유체(v1·v3)를 fsils NS로 풀면 이 mesh(벽 쪽 첫 층 3 µm)에서 GMRES 15회 상한에 걸려 수렴하지 않았다(반복당 27 s). 그래서 trilinos/PETSc로 둔다
 - PETSc LU 재사용(`-ksp_reuse_preconditioner`, FSI는 `-fs_ksp_reuse_preconditioner`): 켜면 첫 해에서 만든 LU를 계산 끝까지 쓴다.
@@ -272,7 +273,7 @@ level 1.0 mesh는 절점이 약 4.3배다. 결과 파일은 coarse에서 한 장
   - 대신 비용이 크다. coarse FSI(4코어)에서 결합 반복당 켜면 약 6 s, 끄면 약 60 s(대부분 LU 분해)이고 GMRES는 둘 다 17–20회였다.
     64코어·level 1.0에서는 코어당 절점이 coarse 4코어의 약 0.27배라 분해 비용이 크게 줄 것이다(분해량이 대략 크기² 비례면 0.07배. 추정).
     처음 몇 step의 로그 시간(`T` 열)을 보고 정한다
-  - 너무 느리면 `.petscrc`에 재사용 줄을 넣고 로그 오른쪽 `[lsIt dB %t]`의 lsIt를 감시한다. 크게 늘거나 `has not converged`가 나오면
+  - 너무 느리면 `petscrc`에 재사용 줄을 넣고 로그 오른쪽 `[lsIt dB %t]`의 lsIt를 감시한다. 크게 늘거나 `has not converged`가 나오면
     그 줄을 지우고 restart 파일에서 이어서 돌린다. restart는 RCR 상태도 파일에서 읽는다(`initialize.cpp`, `baf_ini.cpp`의 `rcr_init` 생략)
 - mesh 방정식(`MS` 줄)은 fsils CG다. dB가 −1 근처로 찍히는 것은 fsils CG가 마지막 반복 한 번의 감소량만 기록하기 때문이고(`cgrad.cpp`),
   lsIt가 `Max_iterations` 1000보다 작으면 수렴한 것이다

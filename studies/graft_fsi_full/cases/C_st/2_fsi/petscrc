@@ -1,5 +1,5 @@
 # PETSc options for the FSI equation (fs_ prefix: the run also has a mesh equation).
-# PETSc reads .petscrc from the run directory; the stock build ignores <Configuration_file>.
+# PETSc reads petscrc (also .petscrc) from the run directory; the stock build ignores <Configuration_file>.
 # Solid nodes leave empty pressure rows in the FSI matrix: MUMPS subdomain LU with null-pivot
 # detection (icntl_24) handles them (PETSc's own LU fails on a zero pivot; its shifts are refused for BAIJ).
 -fs_ksp_type gmres

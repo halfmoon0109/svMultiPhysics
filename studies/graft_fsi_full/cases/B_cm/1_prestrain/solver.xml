@@ -78,7 +78,7 @@
     <Linear_algebra type="fsils"> <Preconditioner> fsils </Preconditioner> </Linear_algebra>
     <Tolerance> 1e-6 </Tolerance> <Max_iterations> 2000 </Max_iterations> <Krylov_space_dimension> 250 </Krylov_space_dimension>
   </LS>
-  <!-- PETSc 빌드면 위 LS 대신 아래를 쓴다. MUMPS 직접해법, 옵션은 .petscrc
+  <!-- PETSc 빌드면 위 LS 대신 아래를 쓴다. MUMPS 직접해법, 옵션은 petscrc
   <LS type="GMRES">
     <Linear_algebra type="petsc"> <Preconditioner> petsc-jacobi </Preconditioner> </Linear_algebra>
     <Tolerance> 1e-12 </Tolerance> <Max_iterations> 1000 </Max_iterations>
