@@ -108,7 +108,8 @@
 - `SVMP_VERSION=2026-12` 빌드 사용(MULF 포함)
 - **코드는 고치지 않은 표준 빌드를 쓰고 입력으로 우회한다.** 이 브랜치의 솔버 코드는 upstream 5977d9d와 같다
   (예전 코드 수정 커밋은 모두 되돌렸다). 우회는 모두 이 표준 빌드로 `checks/prestrain_tube/`에서 확인했다
-- `cases/`의 LS(클러스터 trilinos 빌드): struct `trilinos-ml`, 유체 `trilinos-ilut`, FSI fsils GMRES. 로컬 Trilinos 18 + 표준 코드로 확인했다
+- `cases/`의 LS(클러스터 trilinos 빌드, Trilinos 16.0.0): struct·FSI fsils GMRES, 유체 `trilinos-ilut`. 로컬 Trilinos 18 + 표준 코드로 확인했다.
+  내장 `trilinos-ml`은 Trilinos 16 MueLu가 설정 하나(`aggregation: strength-of-connection: measure`)를 거부해 클러스터에서 바로 멈췄다
   (`cases/README.md` 선형해법). 처음 둔 `trilinos-ilut`는 클러스터 Step A에서 잔차가 전혀 줄지 않았다. 표준 코드는 ILU의 fill·drop 값을
   Schwarz 안쪽 sublist에 넣지 않아 Ifpack2가 무시하고 기본값으로 돈다. 유체는 되지만 고체·FSI는 안 된다
 - PETSc 옵션: XML `<Configuration_file>`은 전달되지 않는다. 실행 폴더의 `.petscrc`(또는 `PETSC_OPTIONS` 환경변수)로 넘긴다.

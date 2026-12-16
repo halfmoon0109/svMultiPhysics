@@ -13,11 +13,12 @@
 
 세 케이스는 graft(DOMAIN_ID 2)의 E\*만 다르다.
 
-**선형해법**: 클러스터 빌드(trilinos 구성)용이다. 로컬에서 같은 Trilinos 18과 고치지 않은 표준 코드로 level 1.0 mesh, 4코어로 확인했다.
+**선형해법**: 클러스터 빌드(trilinos 구성, Trilinos 16.0.0)용이다. 로컬에서는 고치지 않은 표준 코드 + Trilinos 18로 level 1.0 mesh, 4코어로 확인했다.
+Trilinos 버전에 따라 동작이 다를 수 있어 trilinos는 유체에만 쓰고, 고체·FSI는 Trilinos와 상관없는 fsils로 둔다.
 
 | 방정식 | LS | 로컬 확인 |
 |---|---|---|
-| struct (Step A, calib) | `trilinos-ml`, GMRES 1e-6, 최대 2,000회 | 670–1,000회/해로 수렴. `trilinos-ilut`·`riluk0`는 2,000회에도 잔차가 그대로(클러스터 Step A 로그도 같음) |
+| struct (Step A, calib) | fsils GMRES 1e-6, 재시작 2,000 × Krylov 250 | 1,000–3,000회/해로 1e-6 수렴(1 step 223 s). Newton 잔차는 `trilinos-ml`과 같음 |
 | 유체 (v1, v3) | `trilinos-ilut`, GMRES 1e-4, 최대 1,000회 | v1 3 step: 52–77회/해 |
 | FSI (`2_fsi`) | fsils GMRES 1e-4, 재시작 10 × Krylov 250(최대 2,500회) | 줄지만 느림: 2,500회/해에 잔차 약 5e-3, Newton 반복당 약 7.5분 |
 | mesh | fsils CG 1e-8 | |
@@ -25,7 +26,9 @@
 - 표준 코드의 `trilinos-ilut`·`trilinos-ilu`·`trilinos-riluk0/1`은 fill·drop 값을 Schwarz 파라미터 목록 맨 위에 둔다. Ifpack2는 안쪽 ILU에
   `schwarz: inner preconditioner parameters` sublist만 넘기므로 이 값들은 무시되고 ILU가 기본값으로 돈다
   (`trilinos_impl.cpp` `setPreconditioner`, Ifpack2 `AdditiveSchwarz::innerPrecParams`). 유체는 이것으로 되지만 고체·FSI는 안 된다
-- FSI에서 `trilinos-ml`은 발산한다. `trilinos-ml`은 실행 폴더에 `mueluOptions.xml`이 있으면 그 파일로 전처리를 만든다. 이 파일로 ILUT(fill 2, drop 1e-2)이나
+- 고체: `trilinos-ilut`·`riluk0`는 2,000회에도 잔차가 그대로였다(클러스터 Step A 로그도 같음). `trilinos-ml`은 로컬 Trilinos 18에서 670–1,000회/해로 수렴했지만,
+  클러스터 Trilinos 16의 MueLu는 표준 코드의 내장 설정 중 `aggregation: strength-of-connection: measure`를 모르는 파라미터로 거부해 시작하자마자 멈춘다
+- FSI에서 `trilinos-ml`은 발산한다(Trilinos 16에서는 위와 같이 시작도 못 한다). `trilinos-ml`은 실행 폴더에 `mueluOptions.xml`이 있으면 그 파일로 전처리를 만든다. 이 파일로 ILUT(fill 2, drop 1e-2)이나
   RILUK(1)을 제대로 넘기면 짧은 관(3 mm) FSI는 120–180회/해로 수렴했지만, 전체 mesh에서는 ILU에 zero pivot이 생겨(NaN) 쓸 수 없었다.
   부분영역 정확 LU(KLU2)는 고체에서 65–112회/해로 수렴했지만 분해가 4코어에서 해마다 7분이 걸렸다
 - 그래서 FSI는 fsils다(`trilinos-diagonal`과 잔차가 같다). fsils GMRES의 `Max_iterations`는 재시작 횟수이고, 로그의 LS dB는 마지막 재시작 한 번의 감소량이다.
