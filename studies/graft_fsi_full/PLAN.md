@@ -108,7 +108,8 @@
 - `SVMP_VERSION=2026-12` 빌드 사용(MULF 포함)
 - **코드는 고치지 않은 표준 빌드를 쓰고 입력으로 우회한다.** 이 브랜치의 솔버 코드는 upstream 5977d9d와 같다
   (예전 코드 수정 커밋은 모두 되돌렸다). 우회는 모두 이 표준 빌드로 `checks/prestrain_tube/`에서 확인했다
-- `cases/`의 LS(클러스터 trilinos 빌드, Trilinos 16.0.0): struct·FSI fsils GMRES, 유체 `trilinos-ilut`. 로컬 Trilinos 18 + 표준 코드로 확인했다.
+- FSI(`2_fsi`)는 같은 소스를 PETSc 3.26.1로 빌드한 `SVMP_VERSION=2026-12-petsc`(`build_petsc.sh`)로 돌린다. 나머지는 `2026-12`
+- `cases/`의 LS(클러스터 trilinos 빌드, Trilinos 16.0.0): struct fsils GMRES, 유체 `trilinos-ilut`. 로컬 Trilinos 18 + 표준 코드로 확인했다.
   내장 `trilinos-ml`은 Trilinos 16 MueLu가 설정 하나(`aggregation: strength-of-connection: measure`)를 거부해 클러스터에서 바로 멈췄다
   (`cases/README.md` 선형해법). 처음 둔 `trilinos-ilut`는 클러스터 Step A에서 잔차가 전혀 줄지 않았다. 표준 코드는 ILU의 fill·drop 값을
   Schwarz 안쪽 sublist에 넣지 않아 Ifpack2가 무시하고 기본값으로 돈다. 유체는 되지만 고체·FSI는 안 된다
@@ -119,7 +120,9 @@
   `-fs_ksp_type gmres -fs_ksp_gmres_restart 200 -fs_ksp_pc_side right -fs_ksp_rtol 1e-4 -fs_ksp_max_it 600
   -fs_pc_type asm -fs_pc_asm_overlap 1 -fs_sub_pc_type lu -fs_sub_pc_factor_mat_solver_type mumps -fs_sub_mat_mumps_icntl_24 1`
   (짧은 관 확인에서는 `-fs_ksp_reuse_preconditioner`도 썼다). 짧은 관에서 GMRES 11–13회/해, 반복당 약 2 s(4코어).
-  대안 fsils는 수렴하지만 GMRES 약 1,450회/해(반복당 23 s). 클러스터 빌드에는 PETSc가 없어 FSI는 fsils로 둔다(Trilinos 전처리는 위와 같이 안 됨)
+  대안 fsils는 수렴하지만 GMRES 약 1,450회/해(반복당 23 s). Trilinos 전처리는 위와 같이 안 되고 fsils는 전체 mesh에서 너무 느려서
+  FSI는 PETSc 빌드로 돌린다. level 1.0 짧은 관 16분할(로컬 PETSc 3.19, OpenBLAS): 42–52회/해, Newton 3회에 −61 dB
+  (fsils는 502회/해, −15 dB). 4분할·전체 mesh는 로컬 메모리 15 GB를 넘었다. 전체 mesh 64분할은 클러스터 첫 실행에서 확인
 - 강체벽 유체 단독(검증 1·3)도 같은 PETSc 설정(접두사 없음)을 쓴다. fsils NS는 전체 길이 mesh(벽 쪽 첫 층 3 µm)에서 수렴하지 않았다.
   LU 재사용(`-ksp_reuse_preconditioner`)은 첫 LU를 끝까지 쓴다. 맥동 유동에서는 GMRES가 계속 늘어(coarse v3: 75 step에 13 → 60회)
   v3·FSI에서는 끄고, 정상 유동인 v1에서만 켰다. 끄면 FSI 결합 반복당 비용이 coarse 4코어에서 약 10배(`cases/README.md`)

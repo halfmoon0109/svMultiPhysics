@@ -81,19 +81,24 @@
     <Elasticity_modulus> 0.875e6 </Elasticity_modulus>
     <Poisson_ratio> 0.45 </Poisson_ratio>
   </Domain>
-  <!-- 선형해법 fsils: 클러스터 빌드용. Trilinos 전처리는 이 FSI 행렬에서 쓸 수 있는 것이 없었다(로컬 Trilinos 18 빌드, 표준 코드, 전체 mesh):
-       trilinos-ilut·ilu·riluk는 fill/drop 값이 Schwarz 안쪽 ILU에 전달되지 않아(inner sublist가 아님) 기본값으로 돌고 잔차가 줄지 않는다.
-       trilinos-ml은 발산한다(클러스터 Trilinos 16에서는 시작도 못 한다). mueluOptions.xml로 ILUT·RILUK(1)을 제대로 넘기면 짧은 관에서는 수렴했지만 전체 mesh에서는 zero pivot으로 깨졌다.
-       fsils(행·열 대각 스케일, trilinos-diagonal과 잔차가 같다)는 느리지만 줄어든다: 전체 mesh 4코어에서 2,500회/해에 잔차 약 5e-3, Newton 반복당 약 7.5분.
-       fsils의 Max_iterations는 재시작 횟수다(최대 10 x 250 = 2,500회) -->
-  <LS type="GMRES">
-    <Linear_algebra type="fsils"> <Preconditioner> fsils </Preconditioner> </Linear_algebra>
-    <Tolerance> 1e-4 </Tolerance> <Max_iterations> 10 </Max_iterations> <Krylov_space_dimension> 250 </Krylov_space_dimension>
-  </LS>
-  <!-- PETSc 빌드면 위 LS 대신 아래를 쓴다. ASM + 부분영역 MUMPS LU + null pivot 검출, 옵션은 .petscrc
+  <!-- 선형해법 PETSc: ASM + 부분영역 MUMPS LU + null pivot 검출. 옵션은 이 폴더의 .petscrc(표준 빌드는 Configuration_file을 넘기지 않는다).
+       PETSc 구성 빌드(build_petsc.sh)로 돌린다: sbatch의 SVMP_VERSION=2026-12-petsc.
+       로컬(Ubuntu PETSc 3.19 + MUMPS 5.6 + OpenBLAS, 표준 코드) 짧은 관(3 mm, level 1.0 mesh) 16분할: GMRES 42–52회/해로 1e-4 수렴,
+       Newton 3회에 잔차 -61 dB(같은 조건 fsils는 502회/해에 7e-2에서 멈추고 Newton 3회에 -15 dB). 4분할은 부분영역 LU가 커서
+       로컬 메모리(15 GB)를 넘었다. 전체 mesh 64분할은 클러스터에서 처음 확인한다: 로그 오른쪽 lsIt가 600(최대)이면 안 된다 -->
   <LS type="GMRES">
     <Linear_algebra type="petsc"> <Preconditioner> petsc-jacobi </Preconditioner> </Linear_algebra>
     <Tolerance> 1e-4 </Tolerance> <Max_iterations> 600 </Max_iterations>
+  </LS>
+  <!-- PETSc 빌드 없이 기존 빌드(SVMP_VERSION=2026-12)로 돌리려면 위 LS 대신 아래 fsils를 쓴다.
+       Trilinos 전처리는 이 FSI 행렬에서 쓸 수 있는 것이 없었다(로컬 Trilinos 18 빌드, 표준 코드, 전체 mesh):
+       trilinos-ilut·ilu·riluk는 fill/drop 값이 Schwarz 안쪽 ILU에 전달되지 않아(inner sublist가 아님) 기본값으로 돌고 잔차가 줄지 않는다.
+       trilinos-ml은 발산한다(클러스터 Trilinos 16에서는 시작도 못 한다). mueluOptions.xml로 ILUT·RILUK(1)을 제대로 넘기면 짧은 관에서는 수렴했지만 전체 mesh에서는 zero pivot으로 깨졌다.
+       fsils(행·열 대각 스케일, trilinos-diagonal과 잔차가 같다)는 느리지만 줄어든다: 전체 mesh 4코어에서 2,500회/해에 잔차 약 5e-3, Newton 반복당 약 7.5분.
+       fsils의 Max_iterations는 재시작 횟수다(최대 10 x 250 = 2,500회)
+  <LS type="GMRES">
+    <Linear_algebra type="fsils"> <Preconditioner> fsils </Preconditioner> </Linear_algebra>
+    <Tolerance> 1e-4 </Tolerance> <Max_iterations> 10 </Max_iterations> <Krylov_space_dimension> 250 </Krylov_space_dimension>
   </LS>
   -->
   <Output type="Spatial">
