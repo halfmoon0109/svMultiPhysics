@@ -40,6 +40,10 @@ FSI는 Trilinos·fsils로 쓸 만한 것이 없어 PETSc 구성 빌드(`SVMP_VER
 - FSI PETSc 확인은 로컬 Ubuntu PETSc 3.19(MUMPS 5.6, OpenBLAS)와 표준 코드로 했다. 짧은 관(3 mm, level 1.0 mesh) 16분할에서 GMRES 42–52회/해,
   Newton 1-3에서 Ri/R1 8.4e-4였다. 4분할과 전체 mesh는 부분영역 LU가 커서 로컬 메모리(15 GB)를 넘었다. 분할이 많을수록 부분영역이 작아져 메모리가 준다.
   전체 mesh 64분할 반복 수는 클러스터 첫 실행에서 확인한다(로그 오른쪽 `lsIt`가 600이면 최대 반복에 닿은 것이다)
+- MUMPS 순서(ordering)는 PORD로 고정한다(`petscrc`의 `..._mat_mumps_icntl_7 4`). svMultiPhysics 실행 파일이 자체 METIS 5.2.1의 내부 함수
+  (`libmetis__*`, `gk_*`)를 동적 심볼로 내보내서, 클러스터 PETSc 빌드의 MUMPS가 부르는 METIS(5.1.0) 호출이 이쪽으로 섞여 들어간다.
+  클러스터 첫 FSI(2026-12-16)는 시작 7초 만에 PETSc SEGV(`double free or corruption`)로 멈췄고, 이것이 원인으로 보인다.
+  로컬 Ubuntu MUMPS는 METIS 없이 빌드되어 자동으로 PORD를 골랐으므로, PORD 고정은 로컬에서 확인한 설정과 같다
 - 고체·유체 LS 바로 아래에는 PETSc 블록이 주석으로 있다. FSI는 반대로 PETSc가 켜져 있고 fsils가 주석이다.
   옵션은 같은 폴더의 `petscrc`에 있다(PETSc는 시작할 때 현재 폴더의 `.petscrc`와 `petscrc`를 둘 다 읽는다. 점으로 시작하는 숨김 파일은
   Windows나 업로드 도구에서 빠지기 쉬워 점 없는 이름을 쓴다. 표준 빌드는 XML의 `<Configuration_file>`을 PETSc에 넘기지 않는다. `PETSC_OPTIONS` 환경변수도 된다).

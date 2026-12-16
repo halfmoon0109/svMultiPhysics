@@ -11,5 +11,10 @@
 -sub_pc_type lu
 -sub_pc_factor_mat_solver_type mumps
 -sub_mat_mumps_icntl_24 1
+# MUMPS ordering PORD (icntl_7 4), not METIS: the svMultiPhysics executable exports its bundled METIS 5.2.1
+# (libmetis__*, gk_*), so METIS calls from the PETSc build's MUMPS (METIS 5.1.0) land in the wrong copy.
+# This is the likely cause of the SEGV that stopped the cluster FSI run after 7 s. PORD is built into MUMPS and is
+# what the local check used (Ubuntu MUMPS has no METIS and picked PORD).
+-sub_mat_mumps_icntl_7 4
 # Steady flow: keep the first LU (GMRES about 60 per solve on the coarse mesh, 4x faster than rebuilding).
 -ksp_reuse_preconditioner

@@ -123,6 +123,8 @@
   대안 fsils는 수렴하지만 GMRES 약 1,450회/해(반복당 23 s). Trilinos 전처리는 위와 같이 안 되고 fsils는 전체 mesh에서 너무 느려서
   FSI는 PETSc 빌드로 돌린다. level 1.0 짧은 관 16분할(로컬 PETSc 3.19, OpenBLAS): 42–52회/해, Newton 3회에 −61 dB
   (fsils는 502회/해, −15 dB). 4분할·전체 mesh는 로컬 메모리 15 GB를 넘었다. 전체 mesh 64분할은 클러스터 첫 실행에서 확인
+- 클러스터 첫 FSI는 7초 만에 PETSc SEGV. svMultiPhysics 실행 파일이 내보내는 자체 METIS 5.2.1 심볼과 PETSc 빌드 MUMPS의 METIS 5.1.0이 섞인 것으로 보고,
+  MUMPS 순서를 PORD로 고정했다(`-fs_sub_mat_mumps_icntl_7 4`, 로컬 확인 때와 같은 순서)
 - 강체벽 유체 단독(검증 1·3)도 같은 PETSc 설정(접두사 없음)을 쓴다. fsils NS는 전체 길이 mesh(벽 쪽 첫 층 3 µm)에서 수렴하지 않았다.
   LU 재사용(`-ksp_reuse_preconditioner`)은 첫 LU를 끝까지 쓴다. 맥동 유동에서는 GMRES가 계속 늘어(coarse v3: 75 step에 13 → 60회)
   v3·FSI에서는 끄고, 정상 유동인 v1에서만 켰다. 끄면 FSI 결합 반복당 비용이 coarse 4코어에서 약 10배(`cases/README.md`)
