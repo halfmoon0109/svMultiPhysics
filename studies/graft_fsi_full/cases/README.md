@@ -10,7 +10,7 @@
 | `v1_poiseuille/` | 검증 1: 강체벽 정상 유동 0.45 mL/s. WSS 해석해 7.30 Pa |
 | `calib/` | E\* 보정: 균일 관 MULF(`1_prestrain`) → 109→156 mmHg 팽창(`2_inflate`) |
 | `v3_rigid_pulsatile/` | 검증 3: 강체벽 맥동 유동 + RCR. graft 중앙 압력 109/156 mmHg 확인 |
-| `A_host/`, `B_cm/`, `C_st/` | 본 계산. `1_prestrain`(MULF Step A, 고체 단독) → `2_fsi`(Step B, FSI 3주기) |
+| `A_host/`, `B_cm/`, `C_st/` | 본 계산. `1_prestrain`(MULF Step A, 고체 단독) → `2_fsi`(Step B, FSI. 지금은 작동 확인용 1주기) |
 
 세 케이스는 graft(DOMAIN_ID 2)의 E\*만 다르다.
 
@@ -179,8 +179,11 @@ PETSc는 현재 폴더의 `petscrc`를 읽는다(sbatch의 `--chdir`가 실행 �
 `petscrc`에 `-fs_ksp_view`를 넣는다(FSI 옵션은 `fs_` 접두사가 붙는다. 매 선형해마다 출력하므로 본 계산에서는 뺀다).
 본 계산에서는 로그 오른쪽 `lsIt`가 수십 회면 ASM + MUMPS가 쓰인 것이다(옵션이 안 읽히면 XML의 Jacobi로 돌아 600회에 닿거나 실패한다).
 
-`2_fsi`는 3000 step(3주기, dt = T/1000)이고 1000 step 이후 10 step마다 저장한다(주기당 100장, 2·3주기). restart 파일은 1000 step마다 남는다.
-이어서 돌리려면 `<Continue_previous_simulation> 1`로 바꾸고 `Number_of_time_steps`를 늘린다. 중간에 멈추려면 실행 폴더에 `STOP_SIM` 파일을 만든다.
+`2_fsi`는 지금 작동 확인용이다(발표에는 쓰지 않는다): 1000 step(1주기, dt = T/1000), 20 step마다 저장(50장, 장당 약 28 MB로 케이스당 약 1.4 GB).
+restart 파일은 마지막 step에 남는다. 첫 주기는 시작 과도 상태가 섞여 있으므로(아래) 값 비교가 아니라 동작 확인에만 쓴다.
+결과용으로 돌릴 때는 3000 step(3주기), `Start_saving_after_time_step` 1000, `Increment_in_saving_VTK_files` 10으로 바꾼다(2·3주기, 주기당 100장).
+이어서 돌리려면 `<Continue_previous_simulation> 1`로 바꾸고 `Number_of_time_steps`를 늘린다.
+중간에 멈추려면 실행 폴더에 `STOP_SIM` 파일을 만든다. 빈 파일이면 그 step이 끝난 뒤, 숫자를 쓰면(`echo 500 > STOP_SIM`) 그 step에서 멈추고 restart를 남긴다.
 
 ## E\* 보정 (`calib/`)
 
