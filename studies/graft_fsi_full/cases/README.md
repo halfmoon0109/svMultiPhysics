@@ -181,7 +181,7 @@ PETSc는 현재 폴더의 `petscrc`를 읽는다(sbatch의 `--chdir`가 실행 �
 
 `2_fsi`는 지금 작동 확인용이다(발표에는 쓰지 않는다): 2000 step(2주기, dt = T/1000). 1주기는 시작 과도 상태가 섞여 있어(아래) 버리고,
 1000 step부터 10 step마다 저장한다(2주기 101장, 장당 약 28 MB로 케이스당 약 2.8 GB). restart 파일은 step 1000과 2000에 남는다.
-A_host(클러스터, 64코어)는 1주기에 30.7시간이 걸렸으므로 케이스당 약 2.6일이다. 3주기로 늘리려면 `Number_of_time_steps`를 3000으로 바꾼다.
+A_host 첫 실행(클러스터 64코어, 허용오차 1e-4)은 1주기에 30.7시간이었다. 지금 설정(1e-3)이면 1주기 약 22시간, 케이스당 약 2일로 추정한다. 3주기로 늘리려면 `Number_of_time_steps`를 3000으로 바꾼다.
 이어서 돌리려면 `<Continue_previous_simulation> 1`로 바꾸고 `Number_of_time_steps`를 늘린다.
 중간에 멈추려면 실행 폴더에 `STOP_SIM` 파일을 만든다. 빈 파일이면 그 step이 끝난 뒤, 숫자를 쓰면(`echo 500 > STOP_SIM`) 그 step에서 멈추고 restart를 남긴다.
 
