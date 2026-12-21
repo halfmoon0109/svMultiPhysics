@@ -1,7 +1,7 @@
 # 계획: rat 대동맥 graft compliance FSI (전체 원통)
 
 조직공학 기말 발표 Figure 1("Compliance-matched vascular graft")용 해석으로 시작했다.
-2026-12-17부터는 발표에 쓰지 않고, 전체 원통 FSI와 MULF가 클러스터에서 잘 도는지만 확인한다(FSI 1주기, calib·v3 생략).
+2026-12-17부터는 발표에 쓰지 않고, 전체 원통 FSI와 MULF가 클러스터에서 잘 도는지만 확인한다(FSI 2주기 중 2주기째만 저장, calib·v3 생략).
 기존 계획(사용자 문서 "FSI 수행 정리", 2026-12-05)과 다른 대화의 인계 문서(HANDOFF_1.md)를 바탕으로,
 이후 결정한 내용을 합쳤다. 이전 1/4 모델 결과는 `studies/graft_fsi/`에 참고용으로 남아 있다.
 
@@ -142,5 +142,5 @@
 3. E\* 보정 (균일 관: host, CM, ST) — coarse 완료, level 1.0에서 재확인
 4. 단계 0 B·C 재실행, 단계 1 hex mesh 확인
 5. 입구 파형 디지털화, 0D RCR 튜닝(완료) → 검증 3
-6. FSI A·B·C (MULF Step A → Step B), 3주기 이상. 지금은 작동 확인용 1주기(`cases/README.md`)
+6. FSI A·B·C (MULF Step A → Step B), 3주기 이상. 지금은 작동 확인용 2주기(`cases/README.md`)
 7. 선택: D4(mesh 1.5, dt 절반), D1 봉합 고리, D2 축방향 사전신장, D3 native compliance 16%
