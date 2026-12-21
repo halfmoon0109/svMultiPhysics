@@ -47,7 +47,9 @@
 <Add_projection name="wall_lumen"> <Project_from_face> lumen_wall </Project_from_face> </Add_projection>
 
 <Add_equation type="FSI">
-  <Coupled> true </Coupled> <Min_iterations> 1 </Min_iterations> <Max_iterations> 8 </Max_iterations> <Tolerance> 1e-4 </Tolerance>
+  <!-- 결합 반복 허용오차 1e-3 (FSI·mesh 같게). A_host 첫 실행은 1e-4로 1주기 30.7시간, step의 60%가 상한 8회.
+       그 로그로 다시 세면 1e-3에서 1주기 약 22시간. 1e-4와 결과 차이는 restart(step 1000)에서 짧게 비교해 확인한다 -->
+  <Coupled> true </Coupled> <Min_iterations> 1 </Min_iterations> <Max_iterations> 8 </Max_iterations> <Tolerance> 1e-3 </Tolerance>
   <Domain id="0">
     <Equation> fluid </Equation>
     <Density> 1.06e-3 </Density>
@@ -140,7 +142,7 @@
 
 <Add_equation type="mesh">
   <!-- 결합 반복은 FSI와 mesh 중 큰 Max_iterations까지 돈다: 둘을 같게 둔다 -->
-  <Coupled> true </Coupled> <Min_iterations> 1 </Min_iterations> <Max_iterations> 8 </Max_iterations> <Tolerance> 1e-4 </Tolerance>
+  <Coupled> true </Coupled> <Min_iterations> 1 </Min_iterations> <Max_iterations> 8 </Max_iterations> <Tolerance> 1e-3 </Tolerance>
   <Poisson_ratio> 0.3 </Poisson_ratio>
   <LS type="CG">
     <Linear_algebra type="fsils"> <Preconditioner> fsils </Preconditioner> </Linear_algebra>

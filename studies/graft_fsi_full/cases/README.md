@@ -265,7 +265,10 @@ level 1.0 mesh는 절점이 약 4.3배다. 결과 파일은 coarse에서 한 장
 
 - prestrain(`1_prestrain`): MULF, 109 mmHg dead load(`Follower_pressure_load false`), 15 step, adaptive time step.
   잔차 Ri/R0가 1e-10 아래로 떨어지는지 로그에서 본다(coarse mesh에서 15 step 후 2.6e-14)
-- FSI: 결합 반복은 FSI와 mesh 방정식 중 큰 `Max_iterations`까지 돈다. 상대 수렴은 그 실행의 첫 잔차 기준이라 둘을 같게(8, 1e-4) 두었다
+- FSI: 결합 반복은 FSI와 mesh 방정식 중 큰 `Max_iterations`까지 돈다. 상대 수렴은 그 실행의 첫 잔차 기준이라 둘을 같게(8, 1e-3) 두었다.
+  판정(`Integrator.cpp`): 방정식마다 Ri/R0 ≤ tol 또는 Ri/R1 ≤ tol이면 통과, `Max_iterations`에 닿아도 경고 없이 통과한다.
+  A_host 첫 실행(1e-4)은 1주기 30.7시간, step의 60%가 상한 8회에서 끝났다(끝난 잔차 Ri/R0 중앙값 1.9e-4). 반복당 약 −8 dB.
+  그 로그로 다시 세면 1e-3에서 step당 반복이 약 2회 줄어 1주기 약 22시간이다. 1e-4와 결과 차이는 restart(step 1000)에서 짧게 비교해 확인한다
 - 유체 초기 압력은 `<Initial_homogeneous_pressure> 14532.1`(109 mmHg)이다. 파일이 필요 없다
 - 고체 `Add_mesh`의 `<Fiber_direction_constant> (0,0,1)`은 표준 빌드의 prestrain NaN 우회다. 지우지 않는다
 - 벽 끝: 축방향 고정, `end_*_fixx`는 x, `end_*_fixy`는 y도 고정(강체 운동 제거)
