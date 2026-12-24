@@ -9,6 +9,8 @@
 #include "ns_solver.h"
 #include "precond.h"
 
+#include "device/fsils_dev_solver.h"
+
 namespace fsi_linear_solver {
 
 /// @brief In this routine, the appropriate LS algorithm is called and
@@ -107,7 +109,13 @@ void fsils_solve(FSILS_lhsType& lhs, FSILS_lsType& ls, const int dof, Array<doub
 
   // Solve for 'R'.
   //
-  switch (ls.LS_type) {
+  // fsils_dev::solve() takes the solve if a device was requested with
+  // SV_FSILS_DEVICE and the device solvers cover it (GMRES and CG with 3 or
+  // 4 unknowns per node), and returns true. In every other case, and always
+  // without SV_FSILS_DEVICE, it changes nothing and the solvers below run.
+  const bool on_device = fsils_dev::solve(lhs, ls, dof, Val, R);
+
+  if (!on_device) switch (ls.LS_type) {
     case LinearSolverType::LS_TYPE_NS:
       ns_solver::ns_solver(lhs, ls, dof, Val, R);
     break;

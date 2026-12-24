@@ -13,6 +13,7 @@
 
 #include "fsils_dev_solver.h"
 
+#include "add_bc_mul.h"
 #include "fsils_api.hpp"
 #include "norm.h"
 
@@ -38,7 +39,8 @@ namespace {
 
 // Reasons for which the coupled faces of a solve stay on the CPU. The
 // processes agree on the largest of their numbers.
-enum FaceProblem { faces_fine = 0, faces_without_components = 1, faces_of_mixed_size = 2, faces_share_a_node = 3 };
+enum FaceProblem { faces_fine = 0, faces_without_components = 1, faces_of_mixed_size = 2, faces_share_a_node = 3,
+    faces_of_unknown_shape = 4 };
 
 // The tag fsils_commuv uses.
 const int halo_tag = 1;
@@ -89,6 +91,8 @@ const char* face_problem_text(const int problem)
       return "coupled faces with different numbers of components";
     case faces_share_a_node:
       return "a node that belongs to two coupled faces (or twice to one)";
+    case faces_of_unknown_shape:
+      return "a coupled face whose arrays do not have the sizes FSILS gives them";
     default:
       return "coupled faces the device path does not know";
   }
@@ -97,90 +101,73 @@ const char* face_problem_text(const int problem)
 //---------------
 // flatten_faces
 //---------------
-// The coupled faces as add_bc_mul uses them, in the two segments of
-// Backend::matrix_set_faces:
-//
-//   face on one process   A: the face nodes in their order, then the cap
-//                         nodes this process holds. add_bc_mul adds them up
-//                         in one running sum. B is empty.
-//   shared face           A: the face nodes sorted by node number; only the
-//                         nodes this process owns (below mynNo) enter the
-//                         sum. That is the sum fsils_dot_v makes of v . X
-//                         with v zero outside the face, term for term: the
-//                         zeros it adds on the way change nothing as long
-//                         as X is finite. B: the cap nodes, which add_bc_mul
-//                         adds up and reduces separately.
-//
-// The first face.nNo entries of a face are the nodes add_bc_mul updates. A
-// node that is updated twice would be written by two threads of one launch,
-// so such faces are left to the CPU.
+// The faces as add_bc_mul uses them: for a coupled face the entries of its
+// first loop (the scaled flow rate derivative at the nodes this process
+// owns; a node may come more than once) and of its second loop (the scaled
+// unit pressure load at every node of the face on this process), each in
+// the order of that loop. A face that is not coupled has no entries, but
+// keeps its place: add_bc_mul adds up one sum for every face of the lhs.
 //
 int flatten_faces(const FSILS_lhsType& lhs, const int dof, FaceLists& faces)
 {
   faces = FaceLists();
-  faces.off.push_back(0);
+  const int nFaces = lhs.nFaces;
+  faces.gOff.assign(static_cast<size_t>(nFaces) + 1, 0);
+  faces.sOff.assign(static_cast<size_t>(nFaces) + 1, 0);
+  faces.coef.assign(static_cast<size_t>(nFaces), 0.0);
 
-  for (int faIn = 0; faIn < lhs.nFaces; faIn++) {
-    const FSILS_faceType& face = lhs.face[faIn];
+  // What every process finds alike: the number of components.
+  for (int faIn = 0; faIn < nFaces; faIn++) {
+    const auto& face = lhs.face[faIn];
     if (!face.coupledFlag) {
       continue;
     }
-    const int nsd = std::min(face.dof, dof);
-    if (nsd < 1) {
+    faces.coupled = true;
+    const int ncomp = std::min(face.dof, dof);
+    if (ncomp < 1) {
       return faces_without_components;
     }
-    if (faces.nsd != 0 && nsd != faces.nsd) {
+    if (faces.ncomp == 0) {
+      faces.ncomp = ncomp;
+    } else if (faces.ncomp != ncomp) {
       return faces_of_mixed_size;
     }
-    faces.nsd = nsd;
-
-    std::vector<int> order(static_cast<size_t>(face.nNo));
-    for (int a = 0; a < face.nNo; a++) {
-      order[a] = a;
-    }
-    if (face.sharedFlag) {
-      std::stable_sort(order.begin(), order.end(), [&face](const int a, const int b) { return face.glob(a) < face.glob(b); });
-    }
-    for (int k = 0; k < face.nNo; k++) {
-      const int a = order[k];
-      faces.node.push_back(face.glob(a));
-      for (int i = 0; i < nsd; i++) {
-        faces.val.push_back(face.valM(i,a));
-      }
-    }
-    faces.nScat.push_back(face.nNo);
-    if (face.sharedFlag) {
-      faces.mid.push_back(static_cast<int>(faces.node.size()));
-    }
-
-    if (face.has_cap) {
-      for (int a = 0; a < face.cap_glob.size(); a++) {
-        const int Ac = face.cap_glob(a);
-        if (Ac < 0) {
-          continue;  // cap node not on this rank
-        }
-        faces.node.push_back(Ac);
-        for (int i = 0; i < nsd; i++) {
-          faces.val.push_back(face.cap_valM(i,a));
-        }
-      }
-    }
-    if (!face.sharedFlag) {
-      faces.mid.push_back(static_cast<int>(faces.node.size()));
-    }
-    faces.off.push_back(static_cast<int>(faces.node.size()));
-    faces.lim.push_back(face.sharedFlag ? lhs.mynNo : lhs.nNo);
-    faces.shared.push_back(face.sharedFlag ? 1 : 0);
-    faces.cap.push_back(face.has_cap ? 1 : 0);
-    faces.res.push_back(face.res);
+  }
+  if (!faces.coupled) {
+    return faces_fine;
   }
 
-  std::vector<int> target;
-  for (int f = 0; f < faces.count(); f++) {
-    for (int e = faces.off[f]; e < faces.off[f] + faces.nScat[f]; e++) {
-      target.push_back(faces.node[e]);
+  const int ncomp = faces.ncomp;
+  for (int faIn = 0; faIn < nFaces; faIn++) {
+    const auto& face = lhs.face[faIn];
+    if (face.coupledFlag) {
+      const int nGather = face.scaled_flowrate_derivative.ncols();
+      const int nScatter = face.nNo;
+      if (face.flowrate_derivative_node_indices.size() < nGather || (nGather > 0
+          && face.scaled_flowrate_derivative.nrows() < ncomp) || face.glob.size() < nScatter || (nScatter > 0
+          && (face.scaled_unit_pressure_load.nrows() < ncomp || face.scaled_unit_pressure_load.ncols() < nScatter))) {
+        return faces_of_unknown_shape;
+      }
+      for (int a = 0; a < nGather; a++) {
+        faces.gNode.push_back(face.flowrate_derivative_node_indices(a));
+        for (int i = 0; i < ncomp; i++) {
+          faces.gVal.push_back(face.scaled_flowrate_derivative(i, a));
+        }
+      }
+      for (int a = 0; a < nScatter; a++) {
+        faces.sNode.push_back(face.glob(a));
+        for (int i = 0; i < ncomp; i++) {
+          faces.sVal.push_back(face.scaled_unit_pressure_load(i, a));
+        }
+      }
+      faces.coef[faIn] = face.res;
     }
+    faces.gOff[faIn + 1] = static_cast<int>(faces.gNode.size());
+    faces.sOff[faIn + 1] = static_cast<int>(faces.sNode.size());
   }
+
+  // One thread per scatter entry updates its node: no node may come twice.
+  std::vector<int> target(faces.sNode);
   std::sort(target.begin(), target.end());
   if (std::adjacent_find(target.begin(), target.end()) != target.end()) {
     return faces_share_a_node;
@@ -339,18 +326,19 @@ void System::set_values(const Array<double>& Val)
 //-----------
 // set_faces
 //-----------
+// Without a coupled face the back end is told that there are no faces, and
+// add_bc() returns at once, as add_bc_mul does.
 //
 void System::set_faces(const FaceLists& faces)
 {
   const Timed timed(profile_, Profile::transfers);
-  const int nFaces = faces.count();
-  be_.matrix_set_faces(A_, nFaces, faces.nsd, faces.off.data(), faces.mid.data(), faces.nScat.data(), faces.lim.data(),
-      faces.node.data(), faces.val.data());
-  fShared_ = faces.shared;
-  fCap_ = faces.cap;
-  fRes_ = faces.res;
-  S2_.assign(2 * static_cast<size_t>(nFaces), 0.0);
-  S1_.assign(static_cast<size_t>(nFaces), 0.0);
+  const int nFaces = faces.coupled ? faces.count() : 0;
+  be_.matrix_set_faces(A_, nFaces, faces.ncomp, faces.gOff.data(), faces.gNode.data(), faces.gVal.data(),
+      faces.sOff.data(), faces.sNode.data(), faces.sVal.data());
+  fCoupled_ = faces.coupled;
+  fCoef_ = faces.coef;
+  fSum_.assign(static_cast<size_t>(nFaces), 0.0);
+  fSumAll_.assign(static_cast<size_t>(nFaces), 0.0);
 }
 
 //------
@@ -429,52 +417,23 @@ void System::commu(double* x)
 //--------
 // add_bc
 //--------
-// add_bc_mul with BCOP_TYPE_ADD. The sums of all faces come from the device
-// in one launch; what add_bc_mul does with the sum of a face, MPI
-// reductions included, follows here face by face in its order.
+// add_bc_mul with BCOP_TYPE_ADD: the sum of every face over the entries of
+// this process, in one launch; the sums of all processes (fsils_bcast_v);
+// the update of the face nodes, in one launch.
 //
 void System::add_bc(const double* x, double* y)
 {
-  const size_t nFaces = fRes_.size();
-  if (nFaces == 0) {
+  if (!fCoupled_) {
     return;
   }
   const Timed timed(profile_, Profile::faces);
-  be_.bc_gather(A_, x, S2_.data());
-
-  for (size_t f = 0; f < nFaces; f++) {
-    const double coef = fRes_[f];
-    double S = 0.0;
-
-    if (fShared_[f]) {
-      // Computing S = coef * v^T * X, as fsils_dot_v
-      double result = S2_[2*f];
-      if (nTasks_ != 1) {
-        double tmp = 0.0;
-        MPI_Allreduce(&result, &tmp, 1, cm_mod::mpreal, MPI_SUM, comm_);
-        result = tmp;
-      }
-      S = coef * result;
-
-      // Add cap surface contribution to S
-      if (fCap_[f]) {
-        double Scap = S2_[2*f + 1];
-        if (nTasks_ > 1) {
-          double tmp = 0.0;
-          MPI_Allreduce(&Scap, &tmp, 1, cm_mod::mpreal, MPI_SUM, comm_);
-          Scap = tmp;
-        }
-        S = S + coef * Scap;
-      }
-    } else {
-      // The face nodes and the cap nodes were added up in one sum.
-      S = S2_[2*f];
-      S = coef * S;
-    }
-    S1_[f] = S;
+  be_.bc_gather(A_, x, fSum_.data());
+  if (nTasks_ > 1) {
+    MPI_Allreduce(fSum_.data(), fSumAll_.data(), static_cast<int>(fSum_.size()), cm_mod::mpreal, MPI_SUM, comm_);
+    be_.bc_scatter(A_, fCoef_.data(), fSumAll_.data(), y);
+  } else {
+    be_.bc_scatter(A_, fCoef_.data(), fSum_.data(), y);
   }
-
-  be_.bc_scatter(A_, S1_.data(), y);
 }
 
 //-----
@@ -731,13 +690,14 @@ void Solver::orthogonalize_(System& sys, double* u, const int i, Array<double>& 
 //---------
 // gmres_v
 //---------
-// gmres::gmres_v. What differs from it:
-//   - the norm of the right-hand side is taken on the host, by the routine
-//     gmres_v uses, before anything is sent: a solve that ends at once
-//     because the right-hand side is small costs no transfer;
-//   - bc_pre() is left out. It only fills face.nS, which add_bc_mul reads
-//     for BCOP_TYPE_PRE; gmres_v never asks for that (its 'flag' is a
-//     constant false), and the NS solver, which does, computes nS itself.
+// gmres::gmres_v. The norm of the right-hand side is taken on the host, by
+// the routine gmres_v uses, before anything is sent: a solve that ends at
+// once because the right-hand side is small costs no transfer. The squared
+// norms of the coupled faces (face.nS) are computed where gmres_v computes
+// them, by its routine: the solve does not use them, as that of gmres_v
+// does not (its 'flag' is a constant false), but the lhs is left as the CPU
+// solver leaves it. The Krylov vectors are device vectors of the system;
+// ls.u, where gmres_v keeps its own, is not touched.
 //
 bool Solver::gmres_v(FSILS_lhsType& lhs, FSILS_subLsType& ls, const int dof, const Array<double>& Val, Array<double>& R)
 {
@@ -780,6 +740,8 @@ bool Solver::gmres_v(FSILS_lhsType& lhs, FSILS_subLsType& ls, const int dof, con
   eps = std::max(ls.absTol, ls.relTol*eps);
   ls.itr = 0;
   int last_i = 0;
+
+  add_bc_mul::compute_coupled_face_norms(lhs, dof - 1);
 
   if (ls.iNorm <= ls.absTol) {
     ls.callD = std::numeric_limits<double>::epsilon();
@@ -996,7 +958,10 @@ struct State
   std::set<std::string> said;
 };
 
-State g_state;
+// Never destroyed: if a run ends without finalize(), nothing of the device
+// solver is taken down while the program exits, when MPI and the runtime
+// of the device may already be gone. The memory goes with the process.
+State& g_state = *new State;
 
 //--------------
 // process_name
@@ -1108,6 +1073,51 @@ Config read_config()
 }
 
 //-------
+// agree
+//-------
+// The switches have to be the same on every process: with different ones
+// the processes would make different MPI calls. They come from the
+// environment, which a launcher may not hand to every node, so the first
+// solve compares them. Every process ends here with an error, or none does:
+// 'problem' is why this process could not read its own switches, or "".
+//
+void agree(const Config& config, const std::string& problem, const FSILS_commuType& commu)
+{
+  enum { nValues = 6 };
+  const char* names[nValues] = {"", "SV_FSILS_DEVICE", "SV_FSILS_DEVICE_ORTH", "SV_FSILS_DEVICE_REDUCE",
+      "SV_FSILS_DEVICE_SYNC", "SV_FSILS_DEVICE_PROFILE"};
+  const int mine[nValues] = {problem.empty() ? 1 : 0, static_cast<int>(config.device),
+      config.orth == Orthogonalisation::mgs ? 1 : 0, config.grid ? 1 : 0, config.sync ? 1 : 0, config.profile ? 1 : 0};
+
+  // The smallest and, as the smallest of the negatives, the largest value
+  // of every number among the processes.
+  int local[2 * nValues], all[2 * nValues];
+  for (int i = 0; i < nValues; i++) {
+    local[i] = mine[i];
+    local[nValues + i] = -mine[i];
+    all[i] = local[i];
+    all[nValues + i] = local[nValues + i];
+  }
+  if (commu.nTasks > 1) {
+    MPI_Allreduce(local, all, 2 * nValues, MPI_INT, MPI_MIN, commu.comm);
+  }
+
+  if (!problem.empty()) {
+    throw std::runtime_error(problem);
+  }
+  if (all[0] == 0) {
+    throw std::runtime_error("another process could not read its SV_FSILS_DEVICE switches (see its message)");
+  }
+  for (int i = 1; i < nValues; i++) {
+    if (all[i] != -all[nValues + i]) {
+      throw std::runtime_error(std::string(names[i]) + " is not the same on every process (here: '" + setting(names[i])
+          + "'). The switches of the device solver are read from the environment of each process: hand them to all "
+          "of them (Open MPI: mpirun -x " + names[i] + ")");
+    }
+  }
+}
+
+//-------
 // start
 //-------
 // The back end of this process. A process finds its place among the
@@ -1172,7 +1182,15 @@ void on_cpu(State& st, const std::string& reason)
 bool solve_inner(State& st, FSILS_lhsType& lhs, FSILS_lsType& ls, const int dof, const Array<double>& Val, Array<double>& R)
 {
   if (!st.configured) {
-    st.config = read_config();
+    Config config;
+    std::string problem;
+    try {
+      config = read_config();
+    } catch (const std::exception& e) {
+      problem = e.what();
+    }
+    agree(config, problem, lhs.commu);
+    st.config = config;
     st.configured = true;
   }
   if (st.config.device == Config::off) {

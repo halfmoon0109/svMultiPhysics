@@ -317,37 +317,28 @@ struct Mdot
 //----------
 // BcGather
 //----------
-// Coupled faces, first half of add_bc_mul: v_f . X. Two segments per face
-// (see matrix_set_faces in fsils_dev.h): segment 2f adds over the entries
-// [off[f], mid[f]) and leaves out those whose node is not below lim[f];
-// segment 2f+1 adds over the entries [mid[f], off[f+1]). Within an entry the
-// nsd products are added one by one, as add_bc_mul does.
+// Coupled faces, first half of add_bc_mul: g_f . X. Segment f adds over the
+// gather entries [off[f], off[f+1]) of face f (see matrix_set_faces in
+// fsils_dev.h). Within an entry the ncomp products are added one by one, as
+// add_bc_mul does.
 //
 struct BcGather
 {
   const int* off;
-  const int* mid;
-  const int* lim;
   const int* node;
   const double* val;
   const double* X;
-  size_t nsd;
+  size_t ncomp;
   size_t dof;
 
-  FSILS_FN double operator()(const size_t seg, const size_t first, const size_t stride) const
+  FSILS_FN double operator()(const size_t f, const size_t first, const size_t stride) const
   {
-    const size_t f = seg / 2;
-    const bool partA = (seg % 2 == 0);
-    const size_t begin = partA ? off[f] : mid[f];
-    const size_t end = partA ? mid[f] : off[f+1];
+    const size_t end = off[f+1];
     double s = 0.0;
-    for (size_t e = begin + first; e < end; e += stride) {
-      if (partA && node[e] >= lim[f]) {
-        continue;
-      }
+    for (size_t e = off[f] + first; e < end; e += stride) {
       const size_t Ac = node[e];
-      for (size_t i = 0; i < nsd; i++) {
-        s = s + val[nsd * e + i] * X[dof * Ac + i];
+      for (size_t i = 0; i < ncomp; i++) {
+        s = s + val[ncomp * e + i] * X[dof * Ac + i];
       }
     }
     return s;
@@ -357,32 +348,28 @@ struct BcGather
 //-----------
 // BcScatter
 //-----------
-// Coupled faces, second half: Y(:, node) += v_f(:, e) * S[f] for entry e.
-// Only the first nScat[f] entries of a face are updated (its cap, for one,
-// enters the sum only). The back end has checked that no node is updated by
-// two entries, so no two threads write the same values.
+// Coupled faces, second half: Y(:, node) += s_f(:, e) * coef[f] * S[f] for
+// scatter entry e, which belongs to face face[e]. The two products are taken
+// from the left, as add_bc_mul takes them. The back end has checked that no
+// node is updated by two entries, so no two threads write the same values.
 //
 struct BcScatter
 {
-  const int* off;
-  const int* nScat;
   const int* face;
   const int* node;
   const double* val;
+  const double* coef;
   const double* S;
   double* Y;
-  size_t nsd;
+  size_t ncomp;
   size_t dof;
 
   FSILS_FN void operator()(const size_t e) const
   {
     const size_t f = face[e];
-    if (e - off[f] >= static_cast<size_t>(nScat[f])) {
-      return;
-    }
     const size_t Ac = node[e];
-    for (size_t i = 0; i < nsd; i++) {
-      Y[dof * Ac + i] = Y[dof * Ac + i] + val[nsd * e + i] * S[f];
+    for (size_t i = 0; i < ncomp; i++) {
+      Y[dof * Ac + i] = Y[dof * Ac + i] + val[ncomp * e + i] * coef[f] * S[f];
     }
   }
 };

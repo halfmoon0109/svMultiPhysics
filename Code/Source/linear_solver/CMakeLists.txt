@@ -47,11 +47,46 @@ set(CSRCS
   spar_mul.h spar_mul.cpp
 )
 
+# Device solver (device/): the Krylov solvers of FSILS on a GPU. Its host
+# back end, a CPU stand-in for the device, is part of every build. The CUDA
+# back end is the only file that needs the CUDA compiler (SV_USE_CUDA).
+list(APPEND CSRCS
+  device/fsils_dev.h
+  device/fsils_dev_kernels.h
+  device/fsils_dev_backend.h
+  device/fsils_dev_host.cpp
+  device/fsils_dev_solver.h
+  device/fsils_dev_solver.cpp
+)
+if(SV_USE_CUDA)
+  set(CMAKE_CUDA_STANDARD 17)
+  set(CMAKE_CUDA_STANDARD_REQUIRED True)
+  list(APPEND CSRCS device/fsils_dev_cuda.cu)
+  # Without fused multiply-add the kernels do the same IEEE operations in
+  # the same order as the host back end, so the two can be compared bit for
+  # bit on the machine that has the GPU. The kernels are bound by memory
+  # traffic, not by arithmetic.
+  set_source_files_properties(device/fsils_dev_cuda.cu PROPERTIES COMPILE_OPTIONS "--fmad=false")
+endif()
+# The same for the host side: on AArch64 the compiler would otherwise fuse
+# a*b+c, on x86-64 this changes nothing unless FMA is enabled.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(device/fsils_dev_host.cpp device/fsils_dev_solver.cpp
+    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 add_library(${lib} ${SV_LIBRARY_TYPE} ${CSRCS})
 target_include_directories(${lib} PRIVATE ${SV_SOURCE_DIR}/ThirdParty/eigen/include/eigen3)
 
 target_link_libraries(${lib} ${MPI_LIBRARY} ${MPI_Fortran_LIBRARIES})
 #target_link_libraries(${lib} ${MPI_LIBRARY} ${MPI_Fortran_LIBRARIES} ${VTK_LIBRARIES})
+
+if(SV_USE_CUDA)
+  # Tells the host sources that make_cuda_backend() comes from the CUDA
+  # file. The CUDA runtime library needs no entry here: CMake adds it to
+  # whatever links this library, because the library contains CUDA code.
+  target_compile_definitions(${lib} PUBLIC FSILS_DEV_HAVE_CUDA)
+endif()
 
 # extra MPI libraries only if there are not set to NOT_FOUND or other null 
 if(SV_MPI_EXTRA_LIBRARY)

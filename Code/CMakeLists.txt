@@ -33,6 +33,17 @@ Project(SV)
 #-----------------------------------------------------------------------------
 
 #-----------------------------------------------------------------------------
+# CUDA is used by one source file, the CUDA back end of the FSILS device
+# solver (Source/linear_solver/device/fsils_dev_cuda.cu). The language is
+# enabled here and not next to that file because the executables that link
+# the FSILS library are built in other directories.
+option(SV_USE_CUDA "Build the CUDA back end of the FSILS device solver (needs the CUDA toolkit)" OFF)
+if(SV_USE_CUDA)
+  enable_language(CUDA)
+endif()
+#-----------------------------------------------------------------------------
+
+#-----------------------------------------------------------------------------
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CMake"
   "${CMAKE_MODULE_PATH}")
 #-----------------------------------------------------------------------------

@@ -133,28 +133,37 @@ struct ArnoldiTrace
   std::vector<std::vector<double>> columns;
 };
 
-// The coupled faces of a solve (add_bc_mul) in the flattened form of
-// Backend::matrix_set_faces, with what the host needs to combine their sums.
+// The faces of a solve in the flattened form of Backend::matrix_set_faces:
+// the coupled ones with the two vectors add_bc_mul uses, the others without
+// entries. Face f is face f of the lhs.
 struct FaceLists
 {
-  int nsd = 0;
-  std::vector<int> off, mid, nScat, lim, node;
-  std::vector<double> val;
+  // Components of a face entry: min(face.dof, dof), the same for every
+  // coupled face.
+  int ncomp = 0;
 
-  // Per face: FSILS_faceType::sharedFlag, has_cap and res.
-  std::vector<char> shared, cap;
-  std::vector<double> res;
+  // gather: face.flowrate_derivative_node_indices and
+  // face.scaled_flowrate_derivative; scatter: face.glob and
+  // face.scaled_unit_pressure_load.
+  std::vector<int> gOff, gNode, sOff, sNode;
+  std::vector<double> gVal, sVal;
+
+  // Per face: face.res if the face is coupled, 0 otherwise.
+  std::vector<double> coef;
+
+  // Is any face coupled? The same on every process.
+  bool coupled = false;
 
   int count() const
   {
-    return static_cast<int>(res.size());
+    return static_cast<int>(coef.size());
   }
 };
 
-// Fills 'faces' from the faces of 'lhs' whose coupledFlag is set, using
-// their valM as the preconditioner left it. Returns 0, or the reason why
-// these faces cannot be put on a device (face_problem_text). The answer is
-// that of this process; another process may have a different one.
+// Fills 'faces' from the faces of 'lhs', using the scaled vectors of the
+// coupled ones as the preconditioner left them. Returns 0, or the reason
+// why these faces cannot be put on a device (face_problem_text). The answer
+// is that of this process; another process may have a different one.
 int flatten_faces(const fsi_linear_solver::FSILS_lhsType& lhs, const int dof, FaceLists& faces);
 
 const char* face_problem_text(const int problem);
@@ -187,7 +196,8 @@ class System
     // For every solve: the values of the matrix, dof*dof for each block.
     void set_values(const Array<double>& Val);
 
-    // For every solve with coupled faces; lists without faces remove them.
+    // For every solve that applies the coupled faces; lists in which no
+    // face is coupled remove them.
     void set_faces(const FaceLists& faces);
 
     // 'count' work vectors, one after the other. They are kept between
@@ -219,7 +229,8 @@ class System
     // hold for it (fsils_commuv).
     void commu(double* x);
 
-    // y = y + sum over the coupled faces of res v (v . x)
+    // y = y + sum over the coupled faces of res s (g . x), with s the scaled
+    // unit pressure load and g the scaled flow rate derivative of the face
     // (add_bc_mul::add_bc_mul with BCOP_TYPE_ADD).
     void add_bc(const double* x, double* y);
 
@@ -266,9 +277,10 @@ class System
     std::vector<double> sBuf_, rBuf_;
     std::vector<MPI_Request> sReq_, rReq_;
 
-    // Coupled faces of the current solve.
-    std::vector<char> fShared_, fCap_;
-    std::vector<double> fRes_, S2_, S1_;
+    // Coupled faces of the current solve: is there one, the coefficient of
+    // every face, and the sums of this process and of all processes.
+    bool fCoupled_ = false;
+    std::vector<double> fCoef_, fSum_, fSumAll_;
 
     double* work_ = nullptr;
     size_t workCount_ = 0;

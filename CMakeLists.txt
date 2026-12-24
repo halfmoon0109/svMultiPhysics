@@ -81,6 +81,7 @@ set(ENABLE_COVERAGE OFF CACHE BOOL "Enable code coverage")
 set(ENABLE_ARRAY_INDEX_CHECKING OFF CACHE BOOL "Enable Array index checking")
 set(SV_LOCAL_VTK_PATH "" CACHE STRING "Path to a local build of VTK.")
 set(ENABLE_UNIT_TEST OFF CACHE BOOL "Enable Unit Test by Google Test")
+set(SV_USE_CUDA OFF CACHE BOOL "Build the CUDA back end of the FSILS device solver (needs the CUDA toolkit)")
 
 #-----------------------------------------------------------------------------
 # RPATH handling
@@ -117,6 +118,18 @@ set(SV_EXTERNALS_TOPLEVEL_DIR "${CMAKE_BINARY_DIR}/Externals-build/sv_externals"
 set(SV_ADDITIONAL_CMAKE_ARGS "" CACHE STRING "If more options want to be provided to the sv_externals build, they can be with this string")
 set(SV_APPLE_CMAKE_ARGS)
 
+# The CUDA settings a user gave on the command line go to the inner project,
+# which is the one that enables the language. A setting that was not given
+# is not passed on: an empty value would hide what CMake finds by itself.
+set(SV_CUDA_CMAKE_ARGS)
+if(SV_USE_CUDA)
+  foreach(var CMAKE_CUDA_COMPILER CMAKE_CUDA_HOST_COMPILER CMAKE_CUDA_ARCHITECTURES CMAKE_CUDA_FLAGS)
+    if(DEFINED ${var} AND NOT "${${var}}" STREQUAL "")
+      list(APPEND SV_CUDA_CMAKE_ARGS "-D${var}:STRING=${${var}}")
+    endif()
+  endforeach()
+endif()
+
 ExternalProject_Add(svMultiPhysics
   SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/Code
   BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/svMultiPhysics-build
@@ -139,6 +152,8 @@ ExternalProject_Add(svMultiPhysics
     -DSV_EXTERNALS_USE_TOPLEVEL_DIR:BOOL=ON
     -DSV_EXTERNALS_TOPLEVEL_DIR:PATH=${SV_EXTERNALS_TOPLEVEL_DIR}
     -DSV_USE_TRILINOS:BOOL=${SV_USE_TRILINOS}
+    -DSV_USE_CUDA:BOOL=${SV_USE_CUDA}
+    ${SV_CUDA_CMAKE_ARGS}
     #-DSV_USE_PETSC:BOOL=${SV_USE_PETSC}
     -DSV_PETSC_DIR:STRING=${SV_PETSC_DIR}
     -DENABLE_COVERAGE:BOOL=${ENABLE_COVERAGE}

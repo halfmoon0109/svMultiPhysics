@@ -7,6 +7,8 @@
 #include "CmMod.h"
 #include "DebugMsg.h"
 
+#include "device/fsils_dev_solver.h"
+
 #include "mpi.h"
 
 namespace fsi_linear_solver {
@@ -36,6 +38,9 @@ void fsils_lhs_create(FSILS_lhsType& lhs, FSILS_commuType& commu, int gnNo, int 
   DebugMsg dmsg(__func__,  lhs.commu.task);
   dmsg.banner();
   #endif
+
+  // A device copy of what this lhs held before is stale from here on.
+  fsils_dev::invalidate(lhs);
 
   lhs.foC = true; 
   lhs.gnNo = gnNo;
@@ -372,6 +377,9 @@ void fsils_lhs_create(FSILS_lhsType& lhs, FSILS_commuType& commu, int gnNo, int 
 //
 void fsils_lhs_free(FSILS_lhsType& lhs)
 {
+  // The device solver keeps a copy of the structure of an lhs.
+  fsils_dev::invalidate(lhs);
+
   for (int faIn = 0; faIn < lhs.nFaces; faIn++) {
     if (lhs.face[faIn].foC) {
       fsils_bc_free(lhs, faIn);

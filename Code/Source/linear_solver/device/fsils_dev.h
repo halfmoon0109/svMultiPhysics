@@ -128,16 +128,23 @@ class Backend
     virtual void matrix_set_values(Matrix* A, const double* Val) = 0;
 
     // Coupled faces of add_bc_mul, flattened; sent before every solve
-    // because the scaled normals change with the preconditioner.
+    // because the scaled face vectors change with the preconditioner.
     //
-    // Face f owns the entries [off[f], off[f+1]): segment A up to mid[f],
-    // segment B after it. Entry e has a node, node[e], and nsd values,
-    // val[nsd*e + i]. bc_gather() adds val . x over each segment; entries of
-    // A whose node is not below lim[f] are left out of the sum (nodes of a
-    // shared face that another process owns). bc_scatter() updates the first
-    // nScat[f] entries of the face. No node may be updated by two entries.
-    virtual void matrix_set_faces(Matrix* A, int nFaces, int nsd, const int* off, const int* mid, const int* nScat,
-        const int* lim, const int* node, const double* val) = 0;
+    // A coupled face adds the rank-one operator coef * s g^T to the matrix.
+    // Face f has a list of entries for each of its two vectors; an entry is
+    // a node with ncomp values (1 <= ncomp <= dof; the unknowns of a node
+    // beyond ncomp take no part):
+    //   gather   entries [gOff[f], gOff[f+1]) with node gNode[e] and values
+    //            gVal[ncomp*e + i]: the vector g. bc_gather() adds g . x
+    //            over them. A node may appear more than once.
+    //   scatter  entries [sOff[f], sOff[f+1]) with node sNode[e] and values
+    //            sVal[ncomp*e + i]: the vector s. bc_scatter() updates these
+    //            nodes. No node may be updated by two entries, whether of
+    //            one face or of two.
+    // A face without entries is allowed. With nFaces = 0 the lists may be
+    // null.
+    virtual void matrix_set_faces(Matrix* A, int nFaces, int ncomp, const int* gOff, const int* gNode,
+        const double* gVal, const int* sOff, const int* sNode, const double* sVal) = 0;
 
     //---------
     // vectors
@@ -175,11 +182,14 @@ class Backend
     // x(:, haloNode[h]) += buf(:, haloPos[q]); buf_host holds dof*nPack values.
     virtual void halo_unpack_add(const Matrix* A, const double* buf_host, double* x) = 0;
 
-    // S_host[2*f] and S_host[2*f+1]: the sums over segments A and B of face f.
+    // S_host[f] = sum over the gather entries of face f of
+    // gVal(:, e) . x(:, gNode[e]); nFaces values.
     virtual void bc_gather(const Matrix* A, const double* x, double* S_host) = 0;
 
-    // y(:, node) += val(:, e) * S_host[f] for the scatter entries of every face f.
-    virtual void bc_scatter(const Matrix* A, const double* S_host, double* y) = 0;
+    // y(:, sNode[e]) += sVal(:, e) * coef_host[f] * S_host[f] for the scatter
+    // entries of every face f, the products taken from the left as
+    // add_bc_mul takes them. coef_host and S_host hold nFaces values.
+    virtual void bc_scatter(const Matrix* A, const double* coef_host, const double* S_host, double* y) = 0;
 
     // Sum of u*v over the dof*mynNo values of the nodes this process owns.
     virtual double dot(const Matrix* A, const double* u, const double* v) = 0;

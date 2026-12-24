@@ -4,6 +4,7 @@
 #include "FsilsLinearAlgebra.h"
 #include "fsils_api.hpp"
 #include "lhsa.h"
+#include "device/fsils_dev_solver.h"
 #include <iostream>
 
 /////////////////////////////////////////////////////////////////
@@ -82,7 +83,9 @@ void FsilsLinearAlgebra::initialize(ComMod& com_mod, eqType& lEq)
 /// @brief Finalize framework.
 void FsilsLinearAlgebra::finalize()
 {
-  // Nothing is needed to finalize FSILS.
+  // FSILS itself needs nothing. If its solvers ran on a device, the device
+  // is released here, while MPI is still up; otherwise this does nothing.
+  fsils_dev::finalize();
 }
 
 /// @brief Set the linear algebra package for assmbly.
