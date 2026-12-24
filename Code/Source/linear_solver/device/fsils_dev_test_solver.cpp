@@ -13,6 +13,11 @@
 // MPI calls in the same order. Where an error is expected on all processes
 // it is caught on each of them; an exception that is not expected ends the
 // run in main().
+//
+// The device solver is meant to make the MPI calls of the routines it
+// replaces. To see them, this file defines the MPI functions that FSILS and
+// the device solver use and passes every call on to the library by its
+// PMPI_ name (the profiling interface of MPI); see 'MPI calls' at the end.
 
 #include "fsils_dev_test.h"
 
@@ -54,6 +59,139 @@ namespace fsils_dev_test {
 namespace {
 
 using namespace fsi_linear_solver;
+
+//---------
+// MpiCall
+//---------
+// One MPI call of this process, as far as two calls can be compared: what
+// was called, with how many values of which type, the operation of a
+// reduction, the other process and the tag of a message, the communicator.
+//
+struct MpiCall
+{
+  const char* name = "";
+  int count = 0;
+  MPI_Datatype type = MPI_DATATYPE_NULL;
+  MPI_Op op = MPI_OP_NULL;
+  int peer = -1;
+  int tag = -1;
+  MPI_Comm comm = MPI_COMM_NULL;
+
+  bool operator==(const MpiCall& other) const
+  {
+    return std::strcmp(name, other.name) == 0 && count == other.count && type == other.type && op == other.op && peer == other.peer
+        && tag == other.tag && comm == other.comm;
+  }
+
+  std::string text() const
+  {
+    std::string what;
+    const auto add = [&](const std::string& part) { what += (what.empty() ? "" : ", ") + part; };
+    if (type != MPI_DATATYPE_NULL) {
+      add(std::to_string(count) + ((type == MPI_DOUBLE_PRECISION) ? " MPI_DOUBLE_PRECISION" : (type == MPI_DOUBLE) ? " MPI_DOUBLE"
+          : (type == MPI_INTEGER) ? " MPI_INTEGER" : (type == MPI_INT) ? " MPI_INT" : " of another type"));
+    }
+    if (op != MPI_OP_NULL) {
+      add((op == MPI_SUM) ? "sum" : (op == MPI_MAX) ? "max" : (op == MPI_MIN) ? "min" : "another operation");
+    }
+    if (peer >= 0) {
+      add("process " + std::to_string(peer));
+    }
+    if (tag >= 0) {
+      add("tag " + std::to_string(tag));
+    }
+    if (comm != MPI_COMM_WORLD && comm != MPI_COMM_NULL) {
+      add("not on MPI_COMM_WORLD");
+    }
+    return std::string(name) + "(" + what + ")";
+  }
+};
+
+// A call as the test expects it: a reduction of 'count' values, and a call
+// that has a communicator at most. (FSILS passes its doubles to MPI as
+// MPI_DOUBLE_PRECISION, cm_mod::mpreal.)
+MpiCall reduction(const int count, const MPI_Datatype type, const MPI_Op op, const MPI_Comm comm)
+{
+  MpiCall call;
+  call.name = "MPI_Allreduce";
+  call.count = count;
+  call.type = type;
+  call.op = op;
+  call.comm = comm;
+  return call;
+}
+
+MpiCall plain_call(const char* name, const MPI_Comm comm)
+{
+  MpiCall call;
+  call.name = name;
+  call.comm = comm;
+  return call;
+}
+
+typedef std::vector<MpiCall> MpiCalls;
+
+// Where the MPI functions at the end of this file note their calls, if
+// anywhere.
+MpiCalls* mpi_calls = nullptr;
+
+void note_mpi_call(const char* name, const int count, const MPI_Datatype type, const MPI_Op op, const int peer, const int tag,
+    const MPI_Comm comm)
+{
+  if (mpi_calls != nullptr) {
+    MpiCall call;
+    call.name = name;
+    call.count = count;
+    call.type = type;
+    call.op = op;
+    call.peer = peer;
+    call.tag = tag;
+    call.comm = comm;
+    mpi_calls->push_back(call);
+  }
+}
+
+// Notes the MPI calls of this process while it lives.
+class MpiRecord
+{
+  public:
+    explicit MpiRecord(MpiCalls& calls) : before_(mpi_calls)
+    {
+      calls.clear();
+      mpi_calls = &calls;
+    }
+
+    ~MpiRecord()
+    {
+      mpi_calls = before_;
+    }
+
+    MpiRecord(const MpiRecord&) = delete;
+    MpiRecord& operator=(const MpiRecord&) = delete;
+
+  private:
+    MpiCalls* before_;
+};
+
+// The first place where two lists of calls differ, in words; "" if none.
+std::string first_difference(const MpiCalls& expected, const MpiCalls& found)
+{
+  for (size_t k = 0; k < std::max(expected.size(), found.size()); k++) {
+    if (k >= expected.size() || k >= found.size() || !(expected[k] == found[k])) {
+      return "call " + std::to_string(k) + " of " + std::to_string(found.size()) + " (expected: " + std::to_string(expected.size()) + "): "
+          + ((k < found.size()) ? found[k].text() : "none") + ", expected: " + ((k < expected.size()) ? expected[k].text() : "none");
+    }
+  }
+  return "";
+}
+
+// The MPI calls of a device routine against those of the FSILS routine it
+// stands for.
+bool check_calls(const MpiCalls& expected, const MpiCalls& found, const std::string& name)
+{
+  const std::string difference = first_difference(expected, found);
+  return check(difference.empty(), name, difference);
+}
 
 //----------
 // scramble
@@ -994,14 +1132,28 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
   long expected[fsils_dev::Profile::nClasses] = {0, 0, 0, 0, 0, 0};
   expected[fsils_dev::Profile::transfers]++;
 
-  // mul
+  // mul. Here and below the MPI calls of an operation are noted as well:
+  // those of the FSILS routine are the ones it has to make.
   const Array<double> X = uneven(global_vector(p, dof, 21));
   Array<double> KX(dof, nNo);
-  spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof, Val, X, KX);
+  MpiCalls callsRef, callsDev;
+  {
+    const MpiRecord record(callsRef);
+    spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof, Val, X, KX);
+  }
   sys.upload(w, X);
-  sys.mul(w, w + len);
+  {
+    const MpiRecord record(callsDev);
+    sys.mul(w, w + len);
+  }
   const Array<double> devKX = fetch(sys, dof, nNo, w + len);
   check_elementwise(devKX, KX, where + "System::mul gives what fsils_spar_mul_vv gives");
+  check_calls(callsRef, callsDev, where + "System::mul makes the MPI calls of fsils_spar_mul_vv");
+
+  // Control: the calls are noted at all. An exchange is a receive, a send
+  // and two waits for every neighbour.
+  check(callsRef.size() == (exchanges ? 4 * static_cast<size_t>(lhs.nReq) : 0), where + "control: the MPI calls of fsils_spar_mul_vv are "
+      "noted, four for every exchange list of the lhs", std::to_string(callsRef.size()) + " calls, " + std::to_string(lhs.nReq) + " lists");
   expected[fsils_dev::Profile::transfers] += 2;
   expected[fsils_dev::Profile::product]++;
   expected[fsils_dev::Profile::halo] += exchanges ? 1 : 0;
@@ -1009,9 +1161,16 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
   // commu
   Array<double> C = uneven(local_vector(p, dof, 22));
   sys.upload(w, C);
-  sys.commu(w);
-  fsils_commuv(lhs, dof, C);
+  {
+    const MpiRecord record(callsDev);
+    sys.commu(w);
+  }
+  {
+    const MpiRecord record(callsRef);
+    fsils_commuv(lhs, dof, C);
+  }
   check_elementwise(fetch(sys, dof, nNo, w), C, where + "System::commu gives what fsils_commuv gives");
+  check_calls(callsRef, callsDev, where + "System::commu makes the MPI calls of fsils_commuv");
   expected[fsils_dev::Profile::transfers] += 2;
   expected[fsils_dev::Profile::halo] += exchanges ? 1 : 0;
 
@@ -1019,13 +1178,21 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
   const Array<double> U = uneven(local_vector(p, dof, 23)), V = uneven(local_vector(p, dof, 24));
   sys.upload(w, U);
   sys.upload(w + len, V);
-  const double dotDev = sys.dot(w, w + len);
-  const double dotRef = dot::fsils_dot_v(dof, mynNo, lhs.commu, U, V);
-  const double normDev = sys.norm(w);
-  const double normRef = norm::fsi_ls_normv(dof, mynNo, lhs.commu, U);
+  double dotDev = 0.0, dotRef = 0.0, normDev = 0.0, normRef = 0.0;
+  {
+    const MpiRecord record(callsDev);
+    dotDev = sys.dot(w, w + len);
+    normDev = sys.norm(w);
+  }
+  {
+    const MpiRecord record(callsRef);
+    dotRef = dot::fsils_dot_v(dof, mynNo, lhs.commu, U, V);
+    normRef = norm::fsi_ls_normv(dof, mynNo, lhs.commu, U);
+  }
   const double normV = norm::fsi_ls_normv(dof, mynNo, lhs.commu, V);
   check_sum(dotDev, dotRef, normRef * normV, exact, where + "System::dot gives what fsils_dot_v gives");
   check_sum(normDev, normRef, normRef, exact, where + "System::norm gives what fsi_ls_normv gives");
+  check_calls(callsRef, callsDev, where + "System::dot and System::norm make the MPI calls of fsils_dot_v and fsi_ls_normv");
   expected[fsils_dev::Profile::transfers] += 2;
   expected[fsils_dev::Profile::reductions] += 2;
 
@@ -1036,7 +1203,15 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
     sys.upload(w + (2 + j) * len, Uj[j]);
   }
   double mdotDev[4] = {0.0, 0.0, 0.0, 0.0};
-  sys.mdot(w + 2 * len, 4, w + len, mdotDev);
+  {
+    const MpiRecord record(callsDev);
+    sys.mdot(w + 2 * len, 4, w + len, mdotDev);
+  }
+  callsRef.clear();
+  if (lhs.commu.nTasks > 1) {
+    callsRef.push_back(reduction(4, MPI_DOUBLE_PRECISION, MPI_SUM, lhs.commu.comm));
+  }
+  check_calls(callsRef, callsDev, where + "System::mdot adds up its 4 products over the processes in one MPI_Allreduce, as its comment says");
   for (int j = 0; j < 4; j++) {
     const double ref = dot::fsils_dot_v(dof, mynNo, lhs.commu, Uj[j], V);
     const double scale = norm::fsi_ls_normv(dof, mynNo, lhs.commu, Uj[j]) * normV;
@@ -1046,8 +1221,11 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
   expected[fsils_dev::Profile::reductions]++;
 
   // The element-wise operations, one after the other on the same vector.
+  // They and the transfers are the business of one process.
   Array<double> Y = V;
   const double a = 0.6180339887498949;
+  MpiCalls callsLocal;
+  std::unique_ptr<MpiRecord> local(new MpiRecord(callsLocal));
   sys.axpy(a, w, w + len);
   omp_la::omp_sum_v(dof, nNo, a, Y, U);
   check_elementwise(fetch(sys, dof, nNo, w + len), Y, where + "System::axpy is y = y + a x of omp_sum_v");
@@ -1071,6 +1249,8 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
   sys.zero(w + 7 * len);
   check_elementwise(fetch(sys, dof, nNo, w + 7 * len), Array<double>(dof, nNo), where + "System::zero sets a vector to 0");
   check_elementwise(fetch(sys, dof, nNo, w), U, where + "System::download gives back what System::upload sent");
+  local.reset();
+  check_calls(MpiCalls(), callsLocal, where + "the element-wise operations and the transfers of a System make no MPI call");
   expected[fsils_dev::Profile::updates] += 7;
   expected[fsils_dev::Profile::transfers] += 8;
 
@@ -1086,11 +1266,18 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
     sys.set_faces(faces);
     const Array<double> Y0 = uneven(global_vector(p, dof, 25));
     Array<double> YB = Y0;
-    add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, X, YB);
+    {
+      const MpiRecord record(callsRef);
+      add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, X, YB);
+    }
     sys.upload(w, X);
     sys.upload(w + len, Y0);
-    sys.add_bc(w, w + len);
+    {
+      const MpiRecord record(callsDev);
+      sys.add_bc(w, w + len);
+    }
     const Array<double> devYB = fetch(sys, dof, nNo, w + len);
+    check_calls(callsRef, callsDev, where + "System::add_bc makes the MPI calls of add_bc_mul");
     if (exact) {
       check_same_bits(YB.data(), devYB.data(), static_cast<size_t>(YB.size()), where + "System::add_bc gives what add_bc_mul gives");
     } else {
@@ -1113,10 +1300,19 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
       where + "flatten_faces of faces none of which is coupled: no entries, every face in its place");
   sys.set_faces(faces);
   const Array<double> before = fetch(sys, dof, nNo, w + len);
-  sys.add_bc(w, w + len);
+  {
+    const MpiRecord record(callsDev);
+    sys.add_bc(w, w + len);
+  }
+  {
+    Array<double> unchanged = before;
+    const MpiRecord record(callsRef);
+    add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, X, unchanged);
+  }
   const Array<double> after = fetch(sys, dof, nNo, w + len);
   check_same_bits(before.data(), after.data(), static_cast<size_t>(after.size()),
       where + "System::add_bc leaves the vector as it is when no face is coupled, as add_bc_mul");
+  check_calls(callsRef, callsDev, where + "System::add_bc makes the MPI calls of add_bc_mul when no face is coupled (none)");
   expected[fsils_dev::Profile::transfers] += 3;
 
   bool counted = true;
@@ -1250,6 +1446,20 @@ bool untouched(const FSILS_subLsType& ls)
       && ls.callD == callD_unset;
 }
 
+bool has_exchanges(const FSILS_lhsType& lhs)
+{
+  return lhs.commu.nTasks != 1 && lhs.cS.size() != 0 && lhs.nReq > 0;
+}
+
+bool any_coupled(const FSILS_lhsType& lhs)
+{
+  bool any = false;
+  for (const auto& face : lhs.face) {
+    any = any || face.coupledFlag;
+  }
+  return any;
+}
+
 //---------
 // Outcome
 //---------
@@ -1267,6 +1477,9 @@ struct Outcome
   std::vector<double> nS;
   std::string error;         // text of the exception that ended the solve, if one did
   bool solverError = false;  // it was a fsils_dev::SolverError
+  MpiCalls calls;            // the MPI calls of this process during the solve
+  size_t solverAt = 0;       // where those of the Krylov solver begin, if something came before it
+  bool coupled = false;      // a face was coupled in this solve
 
   void take(const FSILS_subLsType& ls, const Array<double>& R, const Problem& p)
   {
@@ -1278,6 +1491,7 @@ struct Outcome
     dB = ls.dB;
     callD = ls.callD;
     nS = read_nS(p);
+    coupled = any_coupled(p.lhs);
   }
 
   std::string summary() const
@@ -1293,10 +1507,13 @@ Outcome cpu_solve(Problem& p, const int dof, const Case& c, const Array<double>&
   mark_nS(p);
   FSILS_subLsType ls = make_ls(c.relTol, c.absTol, c.mItr, c.sD);
   Array<double> R = R0;
-  if (c.gmres) {
-    gmres::gmres_v(p.lhs, ls, dof, Val, R);
-  } else {
-    cgrad::cgrad_v(p.lhs, ls, dof, Val, R);
+  {
+    const MpiRecord record(out.calls);
+    if (c.gmres) {
+      gmres::gmres_v(p.lhs, ls, dof, Val, R);
+    } else {
+      cgrad::cgrad_v(p.lhs, ls, dof, Val, R);
+    }
   }
   out.take(ls, R, p);
   return out;
@@ -1311,11 +1528,14 @@ Outcome device_solve(fsils_dev::Solver& solver, Problem& p, const int dof, const
   FSILS_subLsType ls = make_ls(c.relTol, c.absTol, c.mItr, c.sD);
   Array<double> R = R0;
   solver.trace = trace;
-  if (c.gmres) {
-    out.taken = solver.gmres_v(p.lhs, ls, dof, Val, R);
-    out.whyNot = solver.why_not();
-  } else {
-    solver.cgrad_v(p.lhs, ls, dof, Val, R);
+  {
+    const MpiRecord record(out.calls);
+    if (c.gmres) {
+      out.taken = solver.gmres_v(p.lhs, ls, dof, Val, R);
+      out.whyNot = solver.why_not();
+    } else {
+      solver.cgrad_v(p.lhs, ls, dof, Val, R);
+    }
   }
   solver.trace = nullptr;
   out.take(ls, R, p);
@@ -1514,18 +1734,74 @@ std::vector<Variant> make_variants(std::vector<BackendUnderTest>& backends, cons
   return variants;
 }
 
-bool has_exchanges(const FSILS_lhsType& lhs)
+// The reduction in which the processes agree, before a GMRES solve with a
+// coupled face, on whether the faces can go to a device: the one MPI call
+// the device solver adds to those of gmres_v. None where there is nothing
+// to agree on.
+MpiCalls agreement_on_faces(const FSILS_lhsType& lhs)
 {
-  return lhs.commu.nTasks != 1 && lhs.cS.size() != 0 && lhs.nReq > 0;
+  MpiCalls calls;
+  if (any_coupled(lhs) && lhs.commu.nTasks > 1) {
+    calls.push_back(reduction(1, MPI_INT, MPI_MAX, lhs.commu.comm));
+  }
+  return calls;
 }
 
-bool any_coupled(const FSILS_lhsType& lhs)
+void append(MpiCalls& all, const MpiCalls& more)
 {
-  bool any = false;
-  for (const auto& face : lhs.face) {
-    any = any || face.coupledFlag;
+  all.insert(all.end(), more.begin(), more.end());
+}
+
+//----------------
+// calls_of_cgs2
+//----------------
+// The MPI calls of a GMRES solve with classical Gram-Schmidt that its
+// limits end (every cycle makes all its steps): those of the CPU solver,
+// but for step i two reductions of i + 1 values in place of i + 1
+// reductions of one. The calls of a norm, of a product, of the coupled
+// faces and of their norms are noted from the routines of FSILS.
+//
+MpiCalls calls_of_cgs2(Problem& p, const int dof, const Case& c, const Array<double>& Val, const Array<double>& R0)
+{
+  FSILS_lhsType& lhs = p.lhs;
+  MpiCalls norm, product, faces, faceNorms;
+  const Array<double> X(dof, lhs.nNo);
+  Array<double> Y(dof, lhs.nNo);
+  {
+    const MpiRecord record(norm);
+    norm::fsi_ls_normv(dof, lhs.mynNo, lhs.commu, R0);
   }
-  return any;
+  {
+    const MpiRecord record(product);
+    spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof, Val, X, Y);
+  }
+  {
+    const MpiRecord record(faces);
+    add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, X, Y);
+  }
+  {
+    const MpiRecord record(faceNorms);
+    add_bc_mul::compute_coupled_face_norms(lhs, dof - 1);
+  }
+
+  MpiCalls all = agreement_on_faces(lhs);
+  append(all, norm);
+  append(all, faceNorms);
+  for (int l = 0; l < c.mItr; l++) {
+    append(all, product);
+    append(all, faces);
+    append(all, norm);
+    for (int i = 0; i < c.sD; i++) {
+      append(all, product);
+      append(all, faces);
+      if (lhs.commu.nTasks > 1) {
+        all.push_back(reduction(i + 1, MPI_DOUBLE_PRECISION, MPI_SUM, lhs.commu.comm));
+        all.push_back(reduction(i + 1, MPI_DOUBLE_PRECISION, MPI_SUM, lhs.commu.comm));
+      }
+      append(all, norm);
+    }
+  }
+  return all;
 }
 
 //--------------
@@ -1609,6 +1885,13 @@ void run_cases(Problem& p, const int dof, const std::vector<Case>& cases, std::v
     }
     std::vector<std::vector<double>> firstColumns;
 
+    // The steps of the solve do not depend on rounding: its limits end it,
+    // or it ends before its first step.
+    const bool fixedSteps = c.sameSteps || c.rhsScale != 1.0 || c.mItr == 0;
+    const bool atOnce = (c.rhsScale != 1.0 || c.mItr == 0);
+    MpiCalls cgs2Calls;
+    bool cgs2Known = false;
+
     for (size_t iv = 0; iv < variants.size(); iv++) {
       Variant& v = variants[iv];
 
@@ -1630,6 +1913,31 @@ void run_cases(Problem& p, const int dof, const std::vector<Case>& cases, std::v
       }
       if (c.sameSteps) {
         check_counts(name, before, v.solver->profile(), c, v, p);
+      }
+
+      // The MPI calls of this process, where the steps are those of the
+      // CPU solver. With mgs, in CG and in a solve that ends before its
+      // first step they are the calls of the CPU solver, after the one in
+      // which the processes agree on the faces; with cgs2 the dot products
+      // of a pass go into one reduction.
+      if (!c.gmres) {
+        if (v.exact() || fixedSteps) {
+          check_calls(cpu.calls, dev.calls, name + ": the device solver makes the MPI calls of cgrad_v");
+        }
+      } else if (v.mgs() || atOnce) {
+        if (v.exact() || fixedSteps) {
+          MpiCalls expected = agreement_on_faces(p.lhs);
+          append(expected, cpu.calls);
+          check_calls(expected, dev.calls, name + ": the device solver makes the MPI calls of gmres_v, after one MPI_Allreduce of an int "
+              "if a face is coupled (the processes agree on whether the faces can go to a device)");
+        }
+      } else if (c.sameSteps) {
+        if (!cgs2Known) {
+          cgs2Calls = calls_of_cgs2(p, dof, c, Val, R0);
+          cgs2Known = true;
+        }
+        check_calls(cgs2Calls, dev.calls, name + ": the device solver makes the MPI calls of gmres_v with, for step i, two reductions of "
+            "i + 1 values in place of i + 1 reductions of one");
       }
       if (!traced) {
         continue;
@@ -2415,6 +2723,7 @@ Outcome call_fsils_solve(Problem& p, const Request& q)
   }
   mark_nS(p);
   try {
+    const MpiRecord record(out.calls);
     fsils_solve(p.lhs, ls, q.dof, Ri, Val, consts::PreconditionerType::PREC_FSILS, incL, res);
   } catch (const fsils_dev::SolverError& e) {
     out.error = e.what();
@@ -2447,7 +2756,9 @@ Outcome reference_solve(Problem& p, const Request& q)
       R(i, p.lhs.map(a)) = Ri(i, a);
     }
   }
+  std::unique_ptr<MpiRecord> record(new MpiRecord(out.calls));
   precond::precond_diag(p.lhs, p.lhs.rowPtr, p.lhs.colPtr, p.lhs.diagPtr, q.dof, Val, R, Wc);
+  out.solverAt = out.calls.size();
 
   FSILS_subLsType ls = make_ls(q.c.relTol, q.c.absTol, q.c.mItr, q.c.sD);
   mark_nS(p);
@@ -2460,6 +2771,7 @@ Outcome reference_solve(Problem& p, const Request& q)
   } catch (const std::runtime_error& e) {
     out.error = e.what();
   }
+  record.reset();
   for (int a = 0; a < nNo; a++) {
     for (int i = 0; i < q.dof; i++) {
       Ri(i, a) = Wc(i, p.lhs.map(a)) * R(i, p.lhs.map(a));
@@ -2555,6 +2867,33 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     takenRef.push_back(reference_solve(p, q));
   }
 
+  // The MPI calls of fsils_solve. Without the device solver they are those
+  // of the preconditioner and the Krylov solver, as in 'ref'. The device
+  // layer adds, between the two: at the first solve after finalize() one
+  // reduction of 12 ints, in which the processes compare their switches (also
+  // when no device is asked for: a process cannot know that of the others);
+  // when it starts its back end, the two calls with which a process finds
+  // its place among the processes of its node; and for GMRES with a coupled
+  // face the reduction of gmres_v (agreement_on_faces).
+  const MPI_Comm comm = p.lhs.commu.comm;
+  const auto calls_with_layer = [&](const Outcome& ref, const bool first, const bool starts, const bool gmres) {
+    const auto solver = ref.calls.begin() + static_cast<std::ptrdiff_t>(ref.solverAt);
+    MpiCalls all(ref.calls.begin(), solver);
+    if (first && size > 1) {
+      all.push_back(reduction(12, MPI_INT, MPI_MIN, comm));
+    }
+    if (starts) {
+      all.push_back(plain_call("MPI_Comm_split_type", comm));
+      all.push_back(plain_call("MPI_Comm_free", MPI_COMM_NULL));
+    }
+    if (gmres && ref.coupled && size > 1) {
+      all.push_back(reduction(1, MPI_INT, MPI_MAX, comm));
+    }
+    all.insert(all.end(), solver, ref.calls.end());
+    return all;
+  };
+  const std::string compared = "one MPI_Allreduce of 12 ints in which the processes compare their switches";
+
   // 1. No switch set: FSILS as without the device layer, and no output.
   {
     set_switches({});
@@ -2570,6 +2909,8 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     });
     for (size_t k = 0; k < taken.size(); k++) {
       compare("[switches: none set] " + taken[k].c.name + ": fsils_solve against its steps written out with the CPU solver", takenRef[k], got[k], true, taken[k].c);
+      check_calls(calls_with_layer(takenRef[k], k == 0, false, false), got[k].calls, "[switches: none set] " + taken[k].c.name
+          + ": fsils_solve makes the MPI calls of the preconditioner and the CPU solver" + ((k == 0) ? ", and before its first solve " + compared : ""));
     }
     for (size_t k = 0; k < left.size(); k++) {
       check(leftRef[k].error.empty() && leftRef[k].success == left[k].c.success, "[switches: none set] " + left[k].c.name
@@ -2595,6 +2936,8 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     for (size_t k = 0; k < taken.size(); k++) {
       compare("[switches: " + join(off) + "] " + taken[k].c.name + ": fsils_solve against its steps written out with the CPU solver",
           takenRef[k], got[k], true, taken[k].c);
+      check_calls(calls_with_layer(takenRef[k], k == 0, false, false), got[k].calls, "[switches: " + join(off) + "] " + taken[k].c.name
+          + ": fsils_solve makes the MPI calls of the preconditioner and the CPU solver" + ((k == 0) ? ", and before its first solve " + compared : ""));
     }
     if (reads) {
       check(text.out.empty() && text.err.empty(), "[switches: " + join(off) + "] fsils_solve and finalize print nothing", one_line(text.out + text.err));
@@ -2655,10 +2998,18 @@ void test_dispatch(const std::vector<Mesh>& meshes)
 
     for (size_t k = 0; k < taken.size(); k++) {
       compare(name + taken[k].c.name + ": fsils_solve on the device against the CPU solver", takenRef[k], gotTaken[k], exactMgs, taken[k].c);
+      if (exactMgs || taken[k].c.sameSteps) {
+        check_calls(calls_with_layer(takenRef[k], k == 0, k == 0, taken[k].c.gmres), gotTaken[k].calls, name + taken[k].c.name
+            + ": fsils_solve on the device makes the MPI calls of the preconditioner and the CPU solver" + ((k == 0) ? ", and before its first solve "
+            + compared + " and the two calls with which a process finds its place on its node" : "")
+            + ((taken[k].c.gmres && takenRef[k].coupled) ? "; one MPI_Allreduce of an int for the coupled faces" : ""));
+      }
     }
     for (size_t k = 0; k < left.size(); k++) {
       compare(name + left[k].c.name + ": fsils_solve, left to the CPU solver, against FSILS with the device switched off",
           leftRef[k], gotLeft[k], true, left[k].c);
+      check_calls(leftRef[k].calls, gotLeft[k].calls, name + left[k].c.name + ": fsils_solve, left to the CPU solver, makes the MPI calls of "
+          "FSILS with the device switched off");
     }
     const char* const directName[] = {"the NS solver with 4 unknowns per node", "the NS solver with 3 unknowns per node",
         "the BICGS solver with 4 unknowns per node", "GMRES with 2 unknowns per node", "CG with 2 unknowns per node",
@@ -2702,7 +3053,9 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     }
   }
 
-  // Solves under switches, finalize() included; what was printed is returned.
+  // Solves under switches, finalize() included; what was printed is
+  // returned, and the MPI calls of that finalize() are in finalizeCalls.
+  MpiCalls finalizeCalls;
   const auto run = [&](Problem& q, const std::vector<std::string>& switches, const std::vector<Request>& requests,
       std::vector<Outcome>& got) {
     set_switches(switches);
@@ -2710,6 +3063,7 @@ void test_dispatch(const std::vector<Mesh>& meshes)
       for (const Request& request : requests) {
         got.push_back(call_fsils_solve(q, request));
       }
+      const MpiRecord record(finalizeCalls);
       fsils_dev::finalize();
     });
   };
@@ -2728,6 +3082,8 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     });
     compare(name + "the first solve against the CPU solver", quickRef, got[0], exactMgs, quick3.c);
     compare(name + "the second solve, the switches changed and not read again, against the CPU solver", quickRef, got[1], exactMgs, quick3.c);
+    check_calls(calls_with_layer(quickRef, false, false, true), got[1].calls, name + "the second solve makes the MPI calls of the "
+        "preconditioner and the CPU solver and one MPI_Allreduce of an int for the coupled faces: the switches are not compared again");
     if (reads) {
       check(text.err.empty() && (rank != 0 || count_lines(text.out, "[fsils_dev] 2 solve(s) on the device (2 GMRES, 0 CG), 0 left to the CPU solver") == 1),
           name + "both solves run on the device, and nothing is written to stderr", one_line(text.out + text.err));
@@ -2766,6 +3122,7 @@ void test_dispatch(const std::vector<Mesh>& meshes)
       }
       check(count_lines(text.out, "profile of process 0") == 0, name + "no profile is printed unless asked for", one_line(text.out));
     }
+    check_calls(MpiCalls(), finalizeCalls, name + "finalize makes no MPI call when no profile was asked for");
   }
 
   // 5. The order of a GPU, waiting after every launch, and the profile.
@@ -2805,6 +3162,16 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     if (reads) {
       check(text.err.empty() && (rank == 0 || text.out.empty()), name + "only process 0 prints, and nothing goes to stderr", one_line(text.out + text.err));
     }
+
+    // The largest seconds of any process come to process 0 in one call.
+    MpiCalls collected;
+    if (size > 1) {
+      MpiCall call = reduction(fsils_dev::Profile::nClasses, MPI_DOUBLE, MPI_MAX, comm);
+      call.name = "MPI_Reduce";
+      call.peer = 0;
+      collected.push_back(call);
+    }
+    check_calls(collected, finalizeCalls, name + "finalize: the seconds of the profile are collected in one MPI_Reduce of 6 values to process 0");
   }
 
   // 6. Every switch with the value that is its default, on all processes
@@ -2856,6 +3223,8 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     std::vector<Outcome> got;
     const Text next = run(p, good, {quick3}, got);
     compare(name + "the next solve, with " + join(good) + ", against the CPU solver", quickRef, got[0], exactMgs, quick3.c);
+    check_calls(calls_with_layer(quickRef, true, true, true), got[0].calls, name + "the next solve, with " + join(good) + ", makes the MPI "
+        "calls of a first solve on the device: nothing is left of the attempt that failed");
     if (reads && rank == 0) {
       check(count_lines(next.out, "[fsils_dev] 1 solve(s) on the device (1 GMRES, 0 CG), 0 left to the CPU solver") == 1,
           name + "the next solve, with " + join(good) + ", runs on the device (finalize says so)", one_line(next.out));
@@ -2993,6 +3362,8 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     const Request* const asked[5] = {&shared3, &shared4, &shared3, &mixed4, &mixed3};
     for (int k = 0; k < 4; k++) {
       compare(name + asked[k]->c.name + ": fsils_solve, left to the CPU solver, against the CPU solver", ref[k], got[k], true, asked[k]->c);
+      check_calls(calls_with_layer(ref[k], k == 0, k == 0, true), got[k].calls, name + asked[k]->c.name + ": fsils_solve, left to the CPU "
+          "solver, makes the MPI calls of the CPU path and, before the solver, the MPI_Allreduce of an int in which the processes agree on the faces");
     }
     compare(name + mixed3.c.name + " (3 of each count): fsils_solve on the device against the CPU solver", ref[4], got[4], exactMgs, mixed3.c);
     if (reads && rank == 0) {
@@ -3363,6 +3734,79 @@ void run_solver_tests()
   }
 
   provoke_error();
+}
+
+};
+
+//-----------
+// MPI calls
+//-----------
+// The profiling interface of MPI: a program may define an MPI function
+// itself and reach the one of the library by its PMPI_ name. The functions
+// FSILS and the device solver call between processes are defined here; each
+// notes its call where the test asked for it (MpiRecord) and passes it on
+// unchanged.
+//
+extern "C" {
+
+int MPI_Allreduce(const void* sendbuf, void* recvbuf, int count, MPI_Datatype datatype, MPI_Op op, MPI_Comm comm)
+{
+  fsils_dev_test::note_mpi_call("MPI_Allreduce", count, datatype, op, -1, -1, comm);
+  return PMPI_Allreduce(sendbuf, recvbuf, count, datatype, op, comm);
+}
+
+int MPI_Reduce(const void* sendbuf, void* recvbuf, int count, MPI_Datatype datatype, MPI_Op op, int root, MPI_Comm comm)
+{
+  fsils_dev_test::note_mpi_call("MPI_Reduce", count, datatype, op, root, -1, comm);
+  return PMPI_Reduce(sendbuf, recvbuf, count, datatype, op, root, comm);
+}
+
+int MPI_Isend(const void* buf, int count, MPI_Datatype datatype, int dest, int tag, MPI_Comm comm, MPI_Request* request)
+{
+  fsils_dev_test::note_mpi_call("MPI_Isend", count, datatype, MPI_OP_NULL, dest, tag, comm);
+  return PMPI_Isend(buf, count, datatype, dest, tag, comm, request);
+}
+
+int MPI_Irecv(void* buf, int count, MPI_Datatype datatype, int source, int tag, MPI_Comm comm, MPI_Request* request)
+{
+  fsils_dev_test::note_mpi_call("MPI_Irecv", count, datatype, MPI_OP_NULL, source, tag, comm);
+  return PMPI_Irecv(buf, count, datatype, source, tag, comm, request);
+}
+
+int MPI_Send(const void* buf, int count, MPI_Datatype datatype, int dest, int tag, MPI_Comm comm)
+{
+  fsils_dev_test::note_mpi_call("MPI_Send", count, datatype, MPI_OP_NULL, dest, tag, comm);
+  return PMPI_Send(buf, count, datatype, dest, tag, comm);
+}
+
+int MPI_Recv(void* buf, int count, MPI_Datatype datatype, int source, int tag, MPI_Comm comm, MPI_Status* status)
+{
+  fsils_dev_test::note_mpi_call("MPI_Recv", count, datatype, MPI_OP_NULL, source, tag, comm);
+  return PMPI_Recv(buf, count, datatype, source, tag, comm, status);
+}
+
+int MPI_Wait(MPI_Request* request, MPI_Status* status)
+{
+  fsils_dev_test::note_mpi_call("MPI_Wait", 0, MPI_DATATYPE_NULL, MPI_OP_NULL, -1, -1, MPI_COMM_NULL);
+  return PMPI_Wait(request, status);
+}
+
+int MPI_Barrier(MPI_Comm comm)
+{
+  fsils_dev_test::note_mpi_call("MPI_Barrier", 0, MPI_DATATYPE_NULL, MPI_OP_NULL, -1, -1, comm);
+  return PMPI_Barrier(comm);
+}
+
+int MPI_Comm_split_type(MPI_Comm comm, int split_type, int key, MPI_Info info, MPI_Comm* newcomm)
+{
+  fsils_dev_test::note_mpi_call("MPI_Comm_split_type", 0, MPI_DATATYPE_NULL, MPI_OP_NULL, -1, -1, comm);
+  return PMPI_Comm_split_type(comm, split_type, key, info, newcomm);
+}
+
+int MPI_Comm_free(MPI_Comm* comm)
+{
+  fsils_dev_test::note_mpi_call("MPI_Comm_free", 0, MPI_DATATYPE_NULL, MPI_OP_NULL, -1, -1, MPI_COMM_NULL);
+  return PMPI_Comm_free(comm);
 }
 
 };
