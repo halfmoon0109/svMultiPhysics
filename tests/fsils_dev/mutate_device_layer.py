@@ -815,9 +815,10 @@ MUTATIONS = [
     ('shutdown throws the last failure of a release, not the first', B,
      "          if (first.empty()) {\n            first = e.what();\n          }\n        }\n      }\n      if (!first.empty()) {\n        throw std::runtime_error(first);\n      }\n    }\n\n    Options opt_;",
      "          first = e.what();\n        }\n      }\n      if (!first.empty()) {\n        throw std::runtime_error(first);\n      }\n    }\n\n    Options opt_;"),
-    ('shutdown keeps its list of matrices', B,
-     "      matrices_.clear();\n",
-     ""),
+    # Not in the list: release_all_ without 'matrices_.clear();'. Every operation
+    # asks alive_ before it looks into that set, and release_all_ returns at
+    # once when the back end is dead, so the set is never read after a
+    # shutdown: the program without the line behaves like the one with it.
     ('the destructor lets the error of a release escape', B,
      "      try {\n        release_all_(\"the end of the back end\");\n      } catch (...) {\n        // A destructor does not throw; shutdown() is there to see errors.\n      }",
      "      release_all_(\"the end of the back end\");"),
