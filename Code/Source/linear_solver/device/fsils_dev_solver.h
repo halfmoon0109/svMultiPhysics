@@ -16,7 +16,12 @@
 // with the FSILS routine it replaces.
 //
 // Environment switches. They are read at the first call of solve() and
-// kept until finalize(); a value that is not listed is an error.
+// kept until finalize(); a value that is not listed is an error. Each
+// process reads its own environment. At that first call the processes
+// compare what they read (one MPI_Allreduce when there is more than one
+// process, also when no device is asked for), and switches that differ
+// between them are an error on every process. SV_FSILS_DEVICE_ID is not
+// compared.
 //
 //   SV_FSILS_DEVICE          off (default) | host | cuda
 //                            host: the CPU stand-in for a device, cuda: a GPU
@@ -28,13 +33,14 @@
 //                            a GPU does (the only order of cuda)
 //   SV_FSILS_DEVICE_SYNC     1: wait for the device after every launch, so
 //                            that a fault is reported where it happened
-//   SV_FSILS_DEVICE_ID       n: the CUDA device of every process. Default:
-//                            the processes of a node in blocks over its devices
+//   SV_FSILS_DEVICE_ID       n: the CUDA device of this process (normally the
+//                            same value is given to all). Default: the
+//                            processes of a node in blocks over its devices
 //   SV_FSILS_DEVICE_PROFILE  1: calls and seconds per kind of operation at the
 //                            end (implies waiting after every launch)
 //
 // With SV_FSILS_DEVICE unset or 'off' none of the others is looked at and
-// FSILS runs exactly as it does without this layer.
+// FSILS solves every system exactly as it does without this layer.
 
 #ifndef FSILS_DEV_SOLVER_H
 #define FSILS_DEV_SOLVER_H
@@ -61,10 +67,14 @@ namespace fsils_dev {
 // preconditioner has been applied on the host. Returns true if the solve
 // was done on a device: R then holds the solution and ls.RI what the CPU
 // solver would have left there. Returns false if no device was asked for,
-// or if the device path does not cover this solve (the NS and BICGS
-// solvers, 1 or 2 unknowns per node, a node that belongs to two coupled
-// faces); nothing was changed then, the caller runs the CPU solver, and
-// process 0 says so once per reason.
+// or if the device path does not cover this solve: the NS and BICGS
+// solvers, a number of unknowns per node other than 3 or 4, GMRES with a
+// Krylov space of dimension below 1, or coupled faces that cannot be put
+// on a device (a node that two of them update, faces with different
+// numbers of components or with none, arrays that do not have the sizes
+// FSILS gives them). Nothing was changed then, the caller runs the CPU
+// solver, and process 0 says so once per reason. A solver type FSILS does
+// not know is left to the caller without a word; fsils_solve reports it.
 //
 // A request that cannot be honoured (an unknown value of a switch, 'cuda'
 // in a build without CUDA, no usable device) and any error of the device
@@ -80,7 +90,9 @@ void invalidate(const fsi_linear_solver::FSILS_lhsType& lhs);
 
 // Called by FsilsLinearAlgebra::finalize(), before MPI_Finalize: process 0
 // prints what was done, all device memory is released and the back end is
-// shut down. Does nothing if no device was used; may be called repeatedly.
+// shut down. Without a device there is nothing to print or release. In
+// both cases the switches are forgotten: the next solve reads them again.
+// May be called repeatedly.
 void finalize();
 
 // Runs fn. An exception that leaves it is written to stderr with the rank
@@ -312,8 +324,9 @@ class Solver
     Solver& operator=(const Solver&) = delete;
 
     // gmres::gmres_v. Returns false, with nothing changed and the reason in
-    // why_not(), if the coupled faces of this solve cannot be put on a
-    // device; every process returns the same.
+    // why_not(), if the Krylov space has a dimension below 1 or the coupled
+    // faces of this solve cannot be put on a device; every process returns
+    // the same.
     bool gmres_v(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_subLsType& ls, const int dof,
         const Array<double>& Val, Array<double>& R);
 

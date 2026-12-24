@@ -24,8 +24,10 @@
 //   colPtr(nnz)        block column
 //   vectors (dof, nNo) column-major, the mynNo nodes of this process first
 //
-// Errors are std::runtime_error. The text starts with "[fsils_dev" and
-// names the back end and the operation of this interface that failed.
+// Errors are std::runtime_error. The text starts with
+// "[fsils_dev <back end>] <operation>: ", the back end and the operation of
+// this interface that failed. A back end that cannot be made says instead,
+// after "[fsils_dev cuda] ", what is missing.
 
 #ifndef FSILS_DEV_H
 #define FSILS_DEV_H
@@ -99,8 +101,10 @@ class Backend
     virtual void sync() = 0;
 
     // Release all device memory, including matrices and vectors the caller
-    // has not destroyed. Every handle is invalid afterwards and every later
-    // operation is an error. The destructor does the same without throwing.
+    // has not destroyed. Every handle is invalid afterwards, and every later
+    // operation on matrices or vectors, and sync(), is an error. name(),
+    // describe(), memory_use() and counters() still answer, and a further
+    // shutdown() does nothing. The destructor does the same without throwing.
     virtual void shutdown() = 0;
 
     //----------

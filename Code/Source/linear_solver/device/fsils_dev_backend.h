@@ -66,16 +66,30 @@ enum : size_t { MAX_GRID_BLOCKS = 2147483647 };
 // host back end alike; the test program repeats the numbers on purpose.
 enum : size_t { REDUCE_BLOCK_TERMS = 16 * BLOCK_THREADS, REDUCE_MAX_SEG_BLOCKS = 512 };
 
+//--------------
+// refusal_head
+//--------------
+// How the text of every error of a back end starts:
+// "[fsils_dev <back end>] <operation>: ". The size helpers below are free
+// functions; a back end hands them its name ('who') so that their refusals
+// read like its own. Without a name the back end is left out.
+//
+inline std::string refusal_head(const char* who, const char* what)
+{
+  const std::string name(who);
+  return "[fsils_dev" + (name.empty() ? name : " " + name) + "] " + what + ": ";
+}
+
 //-------------
 // checked_mul
 //-------------
 // a*b in size_t, refused if it does not fit.
 //
-inline size_t checked_mul(const size_t a, const size_t b, const char* what)
+inline size_t checked_mul(const size_t a, const size_t b, const char* what, const char* who = "")
 {
   if (a != 0 && b > SIZE_MAX / a) {
-    throw std::runtime_error(std::string("[fsils_dev] ") + what + ": the size " + std::to_string(a) + " x "
-        + std::to_string(b) + " does not fit into 64 bits");
+    throw std::runtime_error(refusal_head(who, what) + "the size " + std::to_string(a) + " x " + std::to_string(b)
+        + " does not fit into 64 bits");
   }
   return a * b;
 }
@@ -87,13 +101,12 @@ inline size_t checked_mul(const size_t a, const size_t b, const char* what)
 // grid can cover are refused: a truncated block count would silently leave
 // the end of the range untouched.
 //
-inline size_t launch_blocks(const size_t n, const char* what)
+inline size_t launch_blocks(const size_t n, const char* what, const char* who = "")
 {
   const size_t blocks = n / BLOCK_THREADS + (n % BLOCK_THREADS != 0 ? 1 : 0);
   if (blocks > MAX_GRID_BLOCKS) {
-    throw std::runtime_error(std::string("[fsils_dev] ") + what + ": a launch over " + std::to_string(n)
-        + " entries needs " + std::to_string(blocks) + " blocks, a grid has at most "
-        + std::to_string(static_cast<size_t>(MAX_GRID_BLOCKS)));
+    throw std::runtime_error(refusal_head(who, what) + "a launch over " + std::to_string(n) + " entries needs "
+        + std::to_string(blocks) + " blocks, a grid has at most " + std::to_string(static_cast<size_t>(MAX_GRID_BLOCKS)));
   }
   return blocks;
 }
@@ -129,12 +142,12 @@ inline ReduceGrid device_reduce_grid(const size_t segLen)
 //---------------
 // Blocks of a reduction over nSeg segments, refused beyond the grid limit.
 //
-inline size_t reduce_blocks(const size_t nSeg, const ReduceGrid& grid, const char* what)
+inline size_t reduce_blocks(const size_t nSeg, const ReduceGrid& grid, const char* what, const char* who = "")
 {
-  const size_t blocks = checked_mul(nSeg, grid.segBlocks, what);
+  const size_t blocks = checked_mul(nSeg, grid.segBlocks, what, who);
   if (blocks > MAX_GRID_BLOCKS) {
-    throw std::runtime_error(std::string("[fsils_dev] ") + what + ": a reduction over " + std::to_string(nSeg)
-        + " segments with " + std::to_string(grid.segBlocks) + " blocks each needs more blocks than a grid has ("
+    throw std::runtime_error(refusal_head(who, what) + "a reduction over " + std::to_string(nSeg) + " segments with "
+        + std::to_string(grid.segBlocks) + " blocks each needs more blocks than a grid has ("
         + std::to_string(static_cast<size_t>(MAX_GRID_BLOCKS)) + ")");
   }
   return blocks;
@@ -611,12 +624,12 @@ class BackendImpl : public Backend
       A->nNo = nNo;
       A->mynNo = mynNo;
       A->nnz = nnz;
-      A->len = checked_mul(static_cast<size_t>(dof), static_cast<size_t>(nNo), what);
+      A->len = mul_(static_cast<size_t>(dof), static_cast<size_t>(nNo), what);
       A->owned = static_cast<size_t>(dof) * static_cast<size_t>(mynNo);
       try {
         send_(A->rowPtr, rowPtr, 2 * static_cast<size_t>(nNo), what);
         send_(A->colPtr, colPtr, static_cast<size_t>(nnz), what);
-        reserve_(A->val, checked_mul(static_cast<size_t>(dof) * static_cast<size_t>(dof), static_cast<size_t>(nnz), what),
+        reserve_(A->val, mul_(static_cast<size_t>(dof) * static_cast<size_t>(dof), static_cast<size_t>(nnz), what),
             MemKind::matrices, what);
       } catch (...) {
         release_matrix_(A, what, false);
@@ -666,7 +679,7 @@ class BackendImpl : public Backend
       send_(A->haloNode, haloNode, static_cast<size_t>(nHalo), what);
       send_(A->haloOff, haloOff, static_cast<size_t>(nHalo) + 1, what);
       send_(A->haloPos, haloPos, static_cast<size_t>(nPack), what);
-      reserve_(A->haloBuf, checked_mul(static_cast<size_t>(A->dof), static_cast<size_t>(nPack), what), MemKind::work, what);
+      reserve_(A->haloBuf, mul_(static_cast<size_t>(A->dof), static_cast<size_t>(nPack), what), MemKind::work, what);
       A->nPack = static_cast<size_t>(nPack);
       A->nHalo = static_cast<size_t>(nHalo);
     }
@@ -744,7 +757,9 @@ class BackendImpl : public Backend
     //
     size_t vec_len(const Matrix* A) const override
     {
-      return mat_(A, "vec_len")->len;
+      const char* what = "vec_len";
+      alive_(what);
+      return mat_(A, what)->len;
     }
 
     double* vec_create(const Matrix* A, const size_t count) override
@@ -755,7 +770,7 @@ class BackendImpl : public Backend
       if (count == 0) {
         fail_(what, "no vectors were asked for");
       }
-      const size_t values = checked_mul(count, A->len, what);
+      const size_t values = mul_(count, A->len, what);
       // A process without nodes has vectors without values: its block holds
       // one value that no operation touches.
       return alloc_<double>(values > 0 ? values : 1, MemKind::vectors, A->len * sizeof(double), what);
@@ -1071,7 +1086,13 @@ class BackendImpl : public Backend
   private:
     [[noreturn]] void fail_(const char* what, const std::string& text) const
     {
-      throw std::runtime_error(std::string("[fsils_dev ") + rt_.name() + "] " + what + ": " + text);
+      throw std::runtime_error(refusal_head(rt_.name(), what) + text);
+    }
+
+    // a*b in size_t; a refusal names this back end.
+    size_t mul_(const size_t a, const size_t b, const char* what) const
+    {
+      return checked_mul(a, b, what, rt_.name());
     }
 
     void alive_(const char* what) const
@@ -1099,7 +1120,7 @@ class BackendImpl : public Backend
         return nullptr;
       }
       std::uintptr_t start = 0;
-      const Registry::Entry* e = reg_.find(p, checked_mul(count, sizeof(T), what), start);
+      const Registry::Entry* e = reg_.find(p, mul_(count, sizeof(T), what), start);
       if (p == nullptr || e == nullptr) {
         fail_(what, "internal error: " + std::to_string(count) + " values are read or written outside a device array");
       }
@@ -1118,7 +1139,7 @@ class BackendImpl : public Backend
       if (d == nullptr) {
         fail_(what, std::string("vector ") + arg + " is null");
       }
-      const size_t bytes = checked_mul(checked_mul(count, A->len, what), sizeof(double), what);
+      const size_t bytes = mul_(mul_(count, A->len, what), sizeof(double), what);
       std::uintptr_t start = 0;
       const Registry::Entry* e = reg_.find(d, bytes, start);
       if (e == nullptr) {
@@ -1128,8 +1149,10 @@ class BackendImpl : public Backend
       if (e->kind != MemKind::vectors || e->unit != A->len * sizeof(double)) {
         fail_(what, std::string("vector ") + arg + " was not made for a matrix with vectors of this length");
       }
+      // Vectors without values (a matrix without nodes) have one handle
+      // only, that of their block.
       const size_t offset = reinterpret_cast<std::uintptr_t>(d) - start;
-      if (e->unit != 0 && offset % e->unit != 0) {
+      if (e->unit == 0 ? offset != 0 : offset % e->unit != 0) {
         fail_(what, std::string("vector ") + arg + " is not offset by whole vectors");
       }
       return reinterpret_cast<double*>(e->addr + offset);
@@ -1152,7 +1175,7 @@ class BackendImpl : public Backend
     template <class T>
     T* alloc_(const size_t count, const MemKind kind, const size_t unit, const char* what)
     {
-      const size_t bytes = checked_mul(count, sizeof(T), what);
+      const size_t bytes = mul_(count, sizeof(T), what);
       const DevBlock block = rt_.alloc(bytes, what);
       reg_.add(block, bytes, kind, unit);
       return static_cast<T*>(block.handle);
@@ -1201,7 +1224,7 @@ class BackendImpl : public Backend
       if (n == 0) {
         return;
       }
-      rt_.upload(ptr_(p, n, what), host, checked_mul(n, sizeof(T), what), what);
+      rt_.upload(ptr_(p, n, what), host, mul_(n, sizeof(T), what), what);
       cnt_.uploads++;
     }
 
@@ -1212,7 +1235,7 @@ class BackendImpl : public Backend
       if (n == 0) {
         return;
       }
-      rt_.download(host, dev, checked_mul(n, sizeof(T), what), what);
+      rt_.download(host, dev, mul_(n, sizeof(T), what), what);
       cnt_.downloads++;
     }
 
@@ -1241,7 +1264,7 @@ class BackendImpl : public Backend
       if (n == 0) {
         return;
       }
-      const size_t blocks = launch_blocks(n, what);
+      const size_t blocks = launch_blocks(n, what, rt_.name());
       rt_.parallel_for(blocks, n, f, what);
       launched_(what);
     }
@@ -1258,7 +1281,7 @@ class BackendImpl : public Backend
         return;
       }
       const ReduceGrid grid = rt_.reduce_grid(segLen);
-      const size_t blocks = reduce_blocks(nSeg, grid, what);
+      const size_t blocks = reduce_blocks(nSeg, grid, what, rt_.name());
       reserve_(partial_, blocks, MemKind::work, what);
       double* partial = ptr_(partial_.p, blocks, what);
       rt_.reduce(blocks, grid, f, partial, what);

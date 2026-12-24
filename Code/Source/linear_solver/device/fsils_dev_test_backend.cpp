@@ -601,6 +601,20 @@ bool helper_refuses(const std::string& what, const std::string& name, const std:
   return check_throws(fn, "[fsils_dev|" + what, name);
 }
 
+// True if fn() throws a std::runtime_error whose text starts with 'head'.
+bool helper_head(const std::string& head, const std::string& name, const std::function<void()>& fn)
+{
+  try {
+    fn();
+  } catch (const std::runtime_error& e) {
+    const std::string text = e.what();
+    return check(text.compare(0, head.size(), head) == 0, name, text);
+  } catch (...) {
+    return check(false, name, "something other than std::runtime_error was thrown");
+  }
+  return check(false, name, "the request was accepted");
+}
+
 //------------------
 // test_checked_mul
 //------------------
@@ -622,6 +636,16 @@ void test_checked_mul()
   helper_refuses("op_c", "checked_mul: 2 x (2^63) is refused (the first product that does not fit)",
       [&]() { checked_mul(2, static_cast<size_t>(1) << 63, "op_c"); });
   helper_refuses("op_d", "checked_mul: 3 x ((2^64-1)/3 + 1) is refused", [&]() { checked_mul(3, top / 3 + 1, "op_d"); });
+
+  // A back end hands the size helpers its name, so that their refusals
+  // start as its own errors do: "[fsils_dev <back end>] <operation>: ".
+  using fsils_dev::refusal_head;
+  check(refusal_head("spy", "op") == "[fsils_dev spy] op: ", "refusal_head: back end and operation, '[fsils_dev spy] op: '",
+      refusal_head("spy", "op"));
+  check(refusal_head("", "op") == "[fsils_dev] op: ", "refusal_head: without a back end, '[fsils_dev] op: '",
+      refusal_head("", "op"));
+  helper_head("[fsils_dev spy] op_k: ", "checked_mul: with the name of a back end the refusal starts with it",
+      [&]() { checked_mul(half, half, "op_k", "spy"); });
 }
 
 //--------------------
@@ -648,6 +672,8 @@ void test_launch_blocks()
       [&]() { launch_blocks(most + 1, "op_e"); });
   helper_refuses("op_f", "launch_blocks: 2^64-1 entries are refused",
       [&]() { launch_blocks(std::numeric_limits<size_t>::max(), "op_f"); });
+  helper_head("[fsils_dev spy] op_l: ", "launch_blocks: with the name of a back end the refusal starts with it",
+      [&]() { launch_blocks(most + 1, "op_l", "spy"); });
 }
 
 //-------------------
@@ -690,6 +716,11 @@ void test_reduce_grids()
       [&]() { reduce_blocks(top / 2, ReduceGrid{4, GRID_THREADS}, "op_i"); });
   helper_refuses("op_j", "reduce_blocks: 2^55 segments of 512 blocks (2^64 blocks, 0 in 64 bits) are refused",
       [&]() { reduce_blocks(static_cast<size_t>(1) << 55, widest, "op_j"); });
+  helper_head("[fsils_dev spy] op_m: ", "reduce_blocks: with the name of a back end the refusal of 2^31 blocks starts with it",
+      [&]() { reduce_blocks(4194304, widest, "op_m", "spy"); });
+  helper_head("[fsils_dev spy] op_n: ",
+      "reduce_blocks: with the name of a back end the refusal of a number beyond 64 bits starts with it",
+      [&]() { reduce_blocks(static_cast<size_t>(1) << 55, widest, "op_n", "spy"); });
 
   // combine_partials: block sums of a segment in ascending order. The
   // values are chosen so that every other order gives other bits.
@@ -4775,7 +4806,7 @@ void test_bookkeeping(Pass& pass)
         [&]() { s.halo(be, s.A); });
     refused(kind, "matrix_set_faces", "shut down", "matrix_set_faces: refused after shutdown" + tag,
         [&]() { s.faces(be, s.A); });
-    refused(kind, "vec_len", "", "vec_len: refused after shutdown" + tag, [&]() { be->vec_len(s.A); });
+    refused(kind, "vec_len", "shut down", "vec_len: refused after shutdown" + tag, [&]() { be->vec_len(s.A); });
     refused(kind, "vec_create", "shut down", "vec_create: refused after shutdown" + tag, [&]() { be->vec_create(s.A, 1); });
     refused(kind, "vec_destroy", "shut down", "vec_destroy: refused after shutdown" + tag, [&]() { be->vec_destroy(s.g); });
     refused(kind, "vec_destroy", "shut down", "vec_destroy of null: refused after shutdown" + tag,
@@ -4789,12 +4820,8 @@ void test_bookkeeping(Pass& pass)
         throw std::runtime_error("unexpected answers");
       }
     });
-    // The interface does not say whether a second shutdown is an error;
-    // it must not do harm.
-    try {
-      be->shutdown();
-    } catch (const std::runtime_error&) {
-    }
+    // "a further shutdown() does nothing"
+    accepted("shutdown" + tag + ": a second call is accepted", [&]() { be->shutdown(); });
     m = be->memory_use();
     check(m.vectors == 0 && m.matrices == 0 && m.work == 0, "shutdown" + tag + ": a second call does no harm");
     accepted("destructor" + tag + ": after shutdown with a matrix and vectors that were not destroyed",
