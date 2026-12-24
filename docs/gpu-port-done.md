@@ -164,7 +164,7 @@ CUDA 빌드 (`-DSV_USE_CUDA=ON -DCMAKE_CUDA_HOST_COMPILER=g++-12 -DCMAKE_CUDA_AR
 
 빌드와 실행 (모두 실측, Ubuntu 24.04, g++ 13.3, Open MPI 4.1.6, VTK 9.1):
 
-- CPU 전용 빌드(`-DCMAKE_BUILD_TYPE=Release`)가 컴파일·링크됐다. `fsils_dev_host.cpp`는 따로 `-Wall -Wextra -Wpedantic -Wshadow -Wconversion`으로 컴파일해 경고가 없었다. **CUDA 빌드는 이 시점에 해 보지 않았다.**
+- CPU 전용 빌드(`-DCMAKE_BUILD_TYPE=Release`)가 컴파일·링크됐다. `fsils_dev_host.cpp`는 따로 `-Wall -Wextra -Wpedantic -Wshadow -Wconversion`으로 컴파일해 경고가 없었다.
 - 기준 실행 파일은 `5977d9d`를 그대로 빌드한 것이다. `tests/fsils_dev/compare_runs.py`로 케이스 4개 × 프로세스 1, 2, 4개 × 설정 6가지 = 72회 실행했고 모두 종료 코드 0이었다. 케이스는 시간 스텝 5개, FSI는 GMRES(Krylov 차원 50), 메시는 CG다. RCR 케이스 두 개는 결합 경계면이 있다.
 
 | 설정 | 결과 (12회 각각: 케이스 4 × 프로세스 1, 2, 4) |
@@ -177,4 +177,19 @@ CUDA 빌드 (`-DSV_USE_CUDA=ON -DCMAKE_CUDA_HOST_COMPILER=g++-12 -DCMAKE_CUDA_AR
 
 - 비교에서 뺀 것은 재시작 파일의 시간 필드뿐이다(프로세스당 1개, 값으로 찾는다). 반복 한계에 닿은 행은 없었다.
 - 이 컨테이너의 VTK 9.1은 `AppendedData` 형식의 메시를 읽지 못해(시스템 expat 2.6과 맞지 않는다. 기준 실행 파일도 같은 오류로 끝났다), 케이스의 `.vtu`/`.vtp`를 값은 그대로 두고 인라인 형식으로 다시 써서 썼다. 기준과 새 실행 파일이 같은 메시를 읽었다.
-- 실행된 적이 없는 것: CUDA 백엔드 전체, 시험 프로그램이 맡던 경로(거부 검사, CPU 전환, 노드 없는 프로세스, 큰 크기), 스위치가 프로세스마다 다른 경우의 오류 경로.
+
+CUDA 빌드 (실측. GPU가 없으므로 컴파일·링크까지다):
+
+- `-DSV_USE_CUDA=ON -DCMAKE_CUDA_HOST_COMPILER=g++-12 -DCMAKE_CUDA_ARCHITECTURES=90`으로 전체가 컴파일·링크됐다 (nvcc 12.0.140. 이 nvcc는 g++ 13을 받지 않는다). `fsils_dev_cuda.cu`는 2026-11-22의 파일 그대로다.
+- 목적 파일에 커널 14개가 들어 있다: `for_kernel` 11개(`SpmvBsr3`, `SpmvBsr4`, `Axpy`, `Scal`, `Div`, `Copy`, `SubRev`, `Maxpy`, `HaloPack`, `HaloUnpackAdd`, `BcScatter`), `reduce_kernel` 3개(`Dot`, `Mdot`, `BcGather`).
+- 장치 코드(sm_90)를 역어셈블해서 세면 FMA 명령(`DFMA`)은 `Div`에만 20개 있고(나눗셈 전개) 나머지 13개 커널에는 없다. `--fmad=false`가 적용된 것이다.
+- 이 실행 파일을 호스트 백엔드로 돌린 결과: 케이스 4개 × 프로세스 1, 2, 4개 × 설정 4가지(기준, 끔, `host`+`mgs`+`serial`, `host`+`cgs2`+`grid`) = 48회 모두 종료 코드 0. 끔과 `host`+`mgs`+`serial`은 12회씩 모두 기준과 같고, `host`+`cgs2`+`grid`는 필드 최대 차이 7.2e-14 ~ 6.1e-13.
+- 이 실행 파일에 `SV_FSILS_DEVICE=cuda`를 주면(GPU 없음, 프로세스 2개) 종료 코드 1, 메시지 `[fsils_dev] rank 0 of 2 on vm: [fsils_dev cuda] no CUDA device can be used (local rank 0 of 2): cudaGetDeviceCount(&ndev) failed at fsils_dev_cuda.cu:94: cudaErrorNoDevice, ...`. 실행 파일은 CUDA 공유 라이브러리에 의존하지 않는다(`ldd`에 없음. 정적 런타임).
+
+잘못된 설정 (실측, 실제 솔버, 프로세스 2개, `fsi/pipe_RCR_3d` 1스텝). 11가지 모두 종료 코드 1이고 멈춰 있지 않았으며, 메시지에 프로세스 번호가 있다:
+
+- 모르는 값: `SV_FSILS_DEVICE=gpu`, `_ORTH=qr`, `_REDUCE=tree`, `_SYNC=yes`.
+- 들어줄 수 없는 조합: CUDA 없이 빌드한 실행 파일에 `cuda`, 호스트 백엔드에 `SV_FSILS_DEVICE_ID`, `cuda`에 `serial`, GPU 없는 기계에서 `cuda`.
+- 프로세스마다 다른 스위치(`mpirun -np 1 -x ... : -np 1 ...`): 한쪽만 `host`인 경우, 한쪽만 `mgs`인 경우는 두 프로세스 모두 `SV_FSILS_DEVICE... is not the same on every process`로 끝났다. 한쪽 값이 틀린 경우는 그 프로세스가 자기 오류를, 다른 프로세스가 `another process could not read its SV_FSILS_DEVICE switches`를 냈다.
+
+- 실행된 적이 없는 것: CUDA 커널과 CUDA 런타임 호출(GPU 필요), 시험 프로그램이 맡을 경로(거부 검사, CPU 전환, 노드 없는 프로세스, 큰 크기).
