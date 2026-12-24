@@ -176,7 +176,19 @@ CUDA 빌드 (`-DSV_USE_CUDA=ON -DCMAKE_CUDA_HOST_COMPILER=g++-12 -DCMAKE_CUDA_AR
 | `host` + `cgs2` + `grid` | 필드 최대 차이 7.2e-14 ~ 6.1e-13. 반복 합계 차이: FSI 최대 4회, 메시 최대 2회 |
 
 - 비교에서 뺀 것은 재시작 파일의 시간 필드뿐이다(프로세스당 1개, 값으로 찾는다). 반복 한계에 닿은 행은 없었다.
-- 이 컨테이너의 VTK 9.1은 `AppendedData` 형식의 메시를 읽지 못해(시스템 expat 2.6과 맞지 않는다. 기준 실행 파일도 같은 오류로 끝났다), 케이스의 `.vtu`/`.vtp`를 값은 그대로 두고 인라인 형식으로 다시 써서 썼다. 기준과 새 실행 파일이 같은 메시를 읽었다.
+- 이 컨테이너의 VTK 9.1은 `AppendedData` 형식의 메시를 읽지 못해(시스템 expat 2.6과 맞지 않는다. 기준 실행 파일도 같은 오류로 끝났다), 케이스의 `.vtu`/`.vtp`를 값은 그대로 두고 인라인 형식으로 다시 써서 썼다. 기준과 새 실행 파일이 같은 메시를 읽었다. 다시 쓰는 스크립트는 `tests/fsils_dev/reencode_cases.py`다(pip의 `vtk`가 필요하다. 다시 쓴 파일을 읽어 값이 비트까지 같은지 확인하고 끝낸다).
+
+저장소의 회귀 시험 (실측, `tests/test_fsi.py`, `tests/test_fsi_ustruct.py`의 `pipe_3d`, `pipe_RCR_3d`, 프로세스 1, 3, 4개 = 12개. 저장된 기준 결과 `result_005.vtu`와 필드별 허용 오차로 비교한다):
+
+| 실행 파일과 설정 | 결과 |
+|---|---|
+| 원래 `main`(5977d9d) | 12 passed |
+| 새 실행 파일, 끔 | 12 passed |
+| 새 실행 파일, `host` + `mgs` + `serial` | 12 passed |
+| 새 실행 파일, `host` + `cgs2` + `grid` | 12 passed |
+
+- 장치 경로가 실제로 쓰였는지는 출력으로 확인했다(프로세스 1, 3, 4개 모두 `58 solve(s) on the device (29 GMRES, 29 CG), 0 left to the CPU solver`).
+- 이 컨테이너의 meshio 5.3.5가 저장된 기준 결과(base64 `AppendedData`)를 읽지 못해(`Incorrect padding`), 위 스크립트로 기준 결과도 값은 그대로 두고 솔버가 쓰는 형식으로 다시 쓴 사본에서 돌렸다. 저장소의 `tests/cases`는 건드리지 않았다. PETSc·Trilinos 시험은 이 빌드에 없어 뺐다.
 
 CUDA 빌드 (실측. GPU가 없으므로 컴파일·링크까지다):
 
