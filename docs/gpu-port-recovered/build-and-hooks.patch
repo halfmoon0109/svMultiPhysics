@@ -1,0 +1,221 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b76929f..09f49c3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -78,6 +78,7 @@ set(ENABLE_COVERAGE OFF CACHE BOOL "Enable code coverage")
+ set(ENABLE_ARRAY_INDEX_CHECKING OFF CACHE BOOL "Enable Array index checking")
+ set(SV_LOCAL_VTK_PATH "" CACHE STRING "Path to a local build of VTK.")
+ set(ENABLE_UNIT_TEST OFF CACHE BOOL "Enable Unit Test by Google Test")
++set(SV_USE_CUDA OFF CACHE BOOL "Build the CUDA back end of the FSILS device solver (needs the CUDA toolkit)")
+ 
+ #-----------------------------------------------------------------------------
+ # RPATH handling
+@@ -114,6 +115,18 @@ set(SV_EXTERNALS_TOPLEVEL_DIR "${CMAKE_BINARY_DIR}/Externals-build/sv_externals"
+ set(SV_ADDITIONAL_CMAKE_ARGS "" CACHE STRING "If more options want to be provided to the sv_externals build, they can be with this string")
+ set(SV_APPLE_CMAKE_ARGS)
+ 
++# The CUDA settings a user gave on the command line go to the inner project,
++# which is the one that enables the language. A setting that was not given
++# is not passed on: an empty value would hide what CMake finds by itself.
++set(SV_CUDA_CMAKE_ARGS)
++if(SV_USE_CUDA)
++  foreach(var CMAKE_CUDA_COMPILER CMAKE_CUDA_HOST_COMPILER CMAKE_CUDA_ARCHITECTURES CMAKE_CUDA_FLAGS)
++    if(DEFINED ${var} AND NOT "${${var}}" STREQUAL "")
++      list(APPEND SV_CUDA_CMAKE_ARGS "-D${var}:STRING=${${var}}")
++    endif()
++  endforeach()
++endif()
++
+ ExternalProject_Add(svMultiPhysics
+   SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/Code
+   BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/svMultiPhysics-build
+@@ -136,6 +149,8 @@ ExternalProject_Add(svMultiPhysics
+     -DSV_EXTERNALS_USE_TOPLEVEL_DIR:BOOL=ON
+     -DSV_EXTERNALS_TOPLEVEL_DIR:PATH=${SV_EXTERNALS_TOPLEVEL_DIR}
+     -DSV_USE_TRILINOS:BOOL=${SV_USE_TRILINOS}
++    -DSV_USE_CUDA:BOOL=${SV_USE_CUDA}
++    ${SV_CUDA_CMAKE_ARGS}
+     #-DSV_USE_PETSC:BOOL=${SV_USE_PETSC}
+     -DSV_PETSC_DIR:STRING=${SV_PETSC_DIR}
+     -DENABLE_COVERAGE:BOOL=${ENABLE_COVERAGE}
+diff --git a/Code/CMakeLists.txt b/Code/CMakeLists.txt
+index 2cc20cc..1f240f5 100644
+--- a/Code/CMakeLists.txt
++++ b/Code/CMakeLists.txt
+@@ -32,6 +32,17 @@ cmake_minimum_required(VERSION 3.22...4.4)
+ Project(SV)
+ #-----------------------------------------------------------------------------
+ 
++#-----------------------------------------------------------------------------
++# CUDA is used by one source file, the CUDA back end of the FSILS device
++# solver (Source/linear_solver/device/fsils_dev_cuda.cu). The language is
++# enabled here and not next to that file because the executables that link
++# the FSILS library are built in other directories.
++option(SV_USE_CUDA "Build the CUDA back end of the FSILS device solver (needs the CUDA toolkit)" OFF)
++if(SV_USE_CUDA)
++  enable_language(CUDA)
++endif()
++#-----------------------------------------------------------------------------
++
+ #-----------------------------------------------------------------------------
+ set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CMake"
+   "${CMAKE_MODULE_PATH}")
+diff --git a/Code/Source/linear_solver/CMakeLists.txt b/Code/Source/linear_solver/CMakeLists.txt
+index b9d9c84..ade99fa 100644
+--- a/Code/Source/linear_solver/CMakeLists.txt
++++ b/Code/Source/linear_solver/CMakeLists.txt
+@@ -47,17 +47,70 @@ set(CSRCS
+   spar_mul.h spar_mul.cpp
+ )
+ 
++# Device solver (device/): the Krylov solvers of FSILS on a GPU. Its host
++# back end, a CPU stand-in for the device, is part of every build. The CUDA
++# back end is the only file that needs the CUDA compiler (SV_USE_CUDA).
++list(APPEND CSRCS
++  device/fsils_dev.h
++  device/fsils_dev_kernels.h
++  device/fsils_dev_backend.h
++  device/fsils_dev_host.cpp
++  device/fsils_dev_solver.h
++  device/fsils_dev_solver.cpp
++)
++if(SV_USE_CUDA)
++  set(CMAKE_CUDA_STANDARD 17)
++  set(CMAKE_CUDA_STANDARD_REQUIRED True)
++  list(APPEND CSRCS device/fsils_dev_cuda.cu)
++  # Without fused multiply-add the kernels do the same IEEE operations in
++  # the same order as the host back end, so the two can be compared bit for
++  # bit on the machine that has the GPU. The kernels are bound by memory
++  # traffic, not by arithmetic.
++  set_source_files_properties(device/fsils_dev_cuda.cu PROPERTIES COMPILE_OPTIONS "--fmad=false")
++endif()
++# The same for the host side: on AArch64 the compiler would otherwise fuse
++# a*b+c, on x86-64 this changes nothing unless FMA is enabled.
++if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
++  set_source_files_properties(device/fsils_dev_host.cpp device/fsils_dev_solver.cpp device/fsils_dev_test.cpp
++    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
++endif()
++
+ add_library(${lib} ${SV_LIBRARY_TYPE} ${CSRCS})
+ target_include_directories(${lib} PRIVATE ${SV_SOURCE_DIR}/ThirdParty/eigen/include/eigen3)
+ 
+ target_link_libraries(${lib} ${MPI_LIBRARY} ${MPI_Fortran_LIBRARIES})
+ #target_link_libraries(${lib} ${MPI_LIBRARY} ${MPI_Fortran_LIBRARIES} ${VTK_LIBRARIES})
+ 
++if(SV_USE_CUDA)
++  # Tells the host sources that make_cuda_backend() comes from the CUDA
++  # file. The CUDA runtime library needs no entry here: CMake adds it to
++  # whatever links this library, because the library contains CUDA code.
++  target_compile_definitions(${lib} PUBLIC FSILS_DEV_HAVE_CUDA)
++endif()
++
+ # extra MPI libraries only if there are not set to NOT_FOUND or other null 
+ if(SV_MPI_EXTRA_LIBRARY)
+   target_link_libraries(${lib} ${SV_MPI_EXTRA_LIBRARY})
+ endif()
+ 
++# Test program of the device solver. It is not part of the default build;
++# after a build through the top-level CMakeLists.txt it is made with
++#   cmake --build <build directory>/svMultiPhysics-build --target fsils_dev_test
++# and appears next to the solver executable. It links the FSILS library,
++# which needs these four files of the solver.
++add_executable(fsils_dev_test EXCLUDE_FROM_ALL
++  device/fsils_dev_test.cpp
++  ${SV_SOURCE_DIR}/Source/solver/Array.cpp
++  ${SV_SOURCE_DIR}/Source/solver/Array3.cpp
++  ${SV_SOURCE_DIR}/Source/solver/Vector.cpp
++  ${SV_SOURCE_DIR}/Source/solver/utils.cpp
++)
++target_include_directories(fsils_dev_test PRIVATE ${SV_SOURCE_DIR}/ThirdParty/eigen/include/eigen3)
++target_link_libraries(fsils_dev_test ${lib})
++if(SV_MPI_EXTRA_LIBRARY)
++  target_link_libraries(fsils_dev_test ${SV_MPI_EXTRA_LIBRARY})
++endif()
++
+ if(SV_INSTALL_LIBS)
+   install(TARGETS ${lib}
+     RUNTIME DESTINATION ${SV_INSTALL_RUNTIME_DIR} COMPONENT CoreExecutables
+diff --git a/Code/Source/linear_solver/lhs.cpp b/Code/Source/linear_solver/lhs.cpp
+index 4a3c03d..864db21 100644
+--- a/Code/Source/linear_solver/lhs.cpp
++++ b/Code/Source/linear_solver/lhs.cpp
+@@ -7,6 +7,8 @@
+ #include "CmMod.h"
+ #include "DebugMsg.h"
+ 
++#include "device/fsils_dev_solver.h"
++
+ #include "mpi.h"
+ 
+ namespace fsi_linear_solver {
+@@ -36,6 +38,9 @@ void fsils_lhs_create(FSILS_lhsType& lhs, FSILS_commuType& commu, int gnNo, int
+   dmsg.banner();
+   #endif
+ 
++  // A device copy of what this lhs held before is stale from here on.
++  fsils_dev::invalidate(lhs);
++
+   lhs.foC = true; 
+   lhs.gnNo = gnNo;
+   lhs.nNo = nNo;
+@@ -353,6 +358,9 @@ void fsils_lhs_create(FSILS_lhsType& lhs, FSILS_commuType& commu, int gnNo, int
+ //
+ void fsils_lhs_free(FSILS_lhsType& lhs)
+ {
++  // The device solver keeps a copy of the structure of an lhs.
++  fsils_dev::invalidate(lhs);
++
+   for (int faIn = 0; faIn < lhs.nFaces; faIn++) {
+     if (lhs.face[faIn].foC) {
+       fsils_bc_free(lhs, faIn);
+diff --git a/Code/Source/linear_solver/solve.cpp b/Code/Source/linear_solver/solve.cpp
+index 52b5916..f6cb371 100644
+--- a/Code/Source/linear_solver/solve.cpp
++++ b/Code/Source/linear_solver/solve.cpp
+@@ -9,6 +9,8 @@
+ #include "ns_solver.h"
+ #include "precond.h"
+ 
++#include "device/fsils_dev_solver.h"
++
+ namespace fsi_linear_solver {
+ 
+ /// @brief In this routine, the appropriate LS algorithm is called and
+@@ -107,7 +109,13 @@ void fsils_solve(FSILS_lhsType& lhs, FSILS_lsType& ls, const int dof, Array<doub
+ 
+   // Solve for 'R'.
+   //
+-  switch (ls.LS_type) {
++  // fsils_dev::solve() takes the solve if a device was requested with
++  // SV_FSILS_DEVICE and the device solvers cover it (GMRES and CG with 3 or
++  // 4 unknowns per node), and returns true. In every other case, and always
++  // without SV_FSILS_DEVICE, it changes nothing and the solvers below run.
++  const bool on_device = fsils_dev::solve(lhs, ls, dof, Val, R);
++
++  if (!on_device) switch (ls.LS_type) {
+     case LinearSolverType::LS_TYPE_NS:
+       ns_solver::ns_solver(lhs, ls, dof, Val, R);
+     break;
+diff --git a/Code/Source/solver/FsilsLinearAlgebra.cpp b/Code/Source/solver/FsilsLinearAlgebra.cpp
+index 78bcd3b..09e4942 100644
+--- a/Code/Source/solver/FsilsLinearAlgebra.cpp
++++ b/Code/Source/solver/FsilsLinearAlgebra.cpp
+@@ -4,6 +4,7 @@
+ #include "FsilsLinearAlgebra.h"
+ #include "fsils_api.hpp"
+ #include "lhsa.h"
++#include "device/fsils_dev_solver.h"
+ #include <iostream>
+ 
+ /////////////////////////////////////////////////////////////////
+@@ -82,7 +83,9 @@ void FsilsLinearAlgebra::initialize(ComMod& com_mod, eqType& lEq)
+ /// @brief Finalize framework.
+ void FsilsLinearAlgebra::finalize()
+ {
+-  // Nothing is needed to finalize FSILS.
++  // FSILS itself needs nothing. If its solvers ran on a device, the device
++  // is released here, while MPI is still up; otherwise this does nothing.
++  fsils_dev::finalize();
+ }
+ 
+ /// @brief Set the linear algebra package for assmbly.

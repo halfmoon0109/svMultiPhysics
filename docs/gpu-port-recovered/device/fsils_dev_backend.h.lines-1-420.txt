@@ -1,0 +1,420 @@
+// SPDX-FileCopyrightText: Copyright (c) Stanford University, The Regents of the University of California, and others.
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Back-end logic of the FSILS device solver, one source for every back end.
+//
+// BackendImpl<RT> implements the interface of fsils_dev.h on top of a
+// 'runtime' RT. A runtime only knows how to
+//   - allocate, free, clear and copy device memory,
+//   - run a function object for the entries of a range (parallel_for),
+//   - run a reduction function object on a grid of blocks (reduce),
+//   - wait for the device (sync).
+// Everything else is here: sizes and offsets, the registry of device memory
+// and the check of every handle against it, the validation of the lists a
+// caller sends, the device copies of matrix, halo and face data, the work
+// buffers, the choice of the launch grids and the order in which partial
+// sums are added. With HostRuntime (fsils_dev_host.cpp) all of it runs on a
+// CPU; with CudaRuntime (fsils_dev_cuda.cu) the same statements drive a GPU.
+// What only a GPU can execute is therefore the runtime, and nothing in this
+// file may depend on which runtime it is compiled for.
+//
+// A runtime provides (HostRuntime is the reference):
+//
+//   explicit RT(const Options&);
+//   const char* name() const;
+//   std::string describe() const;
+//   DevBlock alloc(size_t bytes, const char* what);            // bytes > 0
+//   void free(const DevBlock& block, const char* what);
+//   void upload(void* dev, const void* host, size_t bytes, const char* what);
+//   void download(void* host, const void* dev, size_t bytes, const char* what);
+//   void zero(void* dev, size_t bytes, const char* what);
+//   template <class F> void parallel_for(size_t blocks, size_t n, const F& f, const char* what);
+//       // for_thread(f, n, block, BLOCK_THREADS, thread) for every thread of every block
+//   ReduceGrid reduce_grid(size_t segLen) const;
+//   template <class F> void reduce(size_t blocks, const ReduceGrid& grid, const F& f, double* partial, const char* what);
+//       // partial[block] = sum over the threads of the block of reduce_thread_sum(...), added with reduce_tree_step
+//   void sync(const char* what);
+//
+// 'what' is the operation of the interface on whose behalf the runtime is
+// called; it only serves error messages. Pointers named 'dev' and 'partial'
+// are addresses the runtime itself handed out in DevBlock::addr.
+
+#ifndef FSILS_DEV_BACKEND_H
+#define FSILS_DEV_BACKEND_H
+
+#include "fsils_dev.h"
+#include "fsils_dev_kernels.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace fsils_dev {
+
+// A grid has at most this many blocks (the limit of CUDA in one dimension).
+enum : size_t { MAX_GRID_BLOCKS = 2147483647 };
+
+// Reductions on a device: a segment gets one block for every
+// REDUCE_BLOCK_TERMS terms (16 per thread), at most REDUCE_MAX_SEG_BLOCKS.
+// Changing these changes the order of summation, on the device and in the
+// host back end alike; the test program repeats the numbers on purpose.
+enum : size_t { REDUCE_BLOCK_TERMS = 16 * BLOCK_THREADS, REDUCE_MAX_SEG_BLOCKS = 512 };
+
+//-------------
+// checked_mul
+//-------------
+// a*b in size_t, refused if it does not fit.
+//
+inline size_t checked_mul(const size_t a, const size_t b, const char* what)
+{
+  if (a != 0 && b > SIZE_MAX / a) {
+    throw std::runtime_error(std::string("[fsils_dev] ") + what + ": the size " + std::to_string(a) + " x "
+        + std::to_string(b) + " does not fit into 64 bits");
+  }
+  return a * b;
+}
+
+//---------------
+// launch_blocks
+//---------------
+// Blocks of BLOCK_THREADS threads that cover n entries. More entries than a
+// grid can cover are refused: a truncated block count would silently leave
+// the end of the range untouched.
+//
+inline size_t launch_blocks(const size_t n, const char* what)
+{
+  const size_t blocks = n / BLOCK_THREADS + (n % BLOCK_THREADS != 0 ? 1 : 0);
+  if (blocks > MAX_GRID_BLOCKS) {
+    throw std::runtime_error(std::string("[fsils_dev] ") + what + ": a launch over " + std::to_string(n)
+        + " entries needs " + std::to_string(blocks) + " blocks, a grid has at most "
+        + std::to_string(static_cast<size_t>(MAX_GRID_BLOCKS)));
+  }
+  return blocks;
+}
+
+// Grid of a reduction: blocks per segment and threads per block.
+struct ReduceGrid
+{
+  size_t segBlocks;
+  size_t threads;
+};
+
+//--------------------
+// device_reduce_grid
+//--------------------
+// The grid a device uses for segments of up to segLen terms. The host back
+// end calls the same function when it adds up in device order, so the two
+// cannot drift apart.
+//
+inline ReduceGrid device_reduce_grid(const size_t segLen)
+{
+  size_t segBlocks = segLen / REDUCE_BLOCK_TERMS + (segLen % REDUCE_BLOCK_TERMS != 0 ? 1 : 0);
+  if (segBlocks < 1) {
+    segBlocks = 1;
+  }
+  if (segBlocks > REDUCE_MAX_SEG_BLOCKS) {
+    segBlocks = REDUCE_MAX_SEG_BLOCKS;
+  }
+  return ReduceGrid{segBlocks, BLOCK_THREADS};
+}
+
+//---------------
+// reduce_blocks
+//---------------
+// Blocks of a reduction over nSeg segments, refused beyond the grid limit.
+//
+inline size_t reduce_blocks(const size_t nSeg, const ReduceGrid& grid, const char* what)
+{
+  const size_t blocks = checked_mul(nSeg, grid.segBlocks, what);
+  if (blocks > MAX_GRID_BLOCKS) {
+    throw std::runtime_error(std::string("[fsils_dev] ") + what + ": a reduction over " + std::to_string(nSeg)
+        + " segments with " + std::to_string(grid.segBlocks) + " blocks each needs more blocks than a grid has ("
+        + std::to_string(static_cast<size_t>(MAX_GRID_BLOCKS)) + ")");
+  }
+  return blocks;
+}
+
+//------------------
+// combine_partials
+//------------------
+// Last stage of a reduction, on the host: the partial sums of the blocks of
+// a segment, added in block order.
+//
+inline void combine_partials(const double* partial, const size_t nSeg, const size_t segBlocks, double* out)
+{
+  for (size_t s = 0; s < nSeg; s++) {
+    double sum = partial[s * segBlocks];
+    for (size_t b = 1; b < segBlocks; b++) {
+      sum = sum + partial[s * segBlocks + b];
+    }
+    out[s] = sum;
+  }
+}
+
+//---------------
+// select_device
+//---------------
+// The device of this process among ndev visible ones: the one asked for,
+// or else the processes of a node in blocks over its devices. With one
+// visible device every process uses it.
+//
+inline int select_device(const Options& o, const int ndev)
+{
+  const std::string who = " (local rank " + std::to_string(o.local_rank) + " of " + std::to_string(o.local_size) + ")";
+  if (ndev < 1) {
+    throw std::runtime_error("[fsils_dev cuda] no CUDA device is visible to this process" + who);
+  }
+  if (o.device_id >= 0) {
+    if (o.device_id >= ndev) {
+      throw std::runtime_error("[fsils_dev cuda] device " + std::to_string(o.device_id) + " was requested but only "
+          + std::to_string(ndev) + " device(s) are visible to this process" + who);
+    }
+    return o.device_id;
+  }
+  if (o.device_id != -1) {
+    throw std::runtime_error("[fsils_dev cuda] invalid device id " + std::to_string(o.device_id) + who);
+  }
+  if (o.local_size < 1 || o.local_rank < 0 || o.local_rank >= o.local_size) {
+    throw std::runtime_error("[fsils_dev cuda] cannot choose a device: invalid local rank" + who);
+  }
+  return static_cast<int>(static_cast<long long>(o.local_rank) * ndev / o.local_size);
+}
+
+//-------------------
+// cuda_init_context
+//-------------------
+// What the CUDA back end was about when a call failed during start-up;
+// the error text begins with it. Before a device is chosen, id is -1.
+//
+inline std::string cuda_init_context(const int id, const int ndev, const Options& o)
+{
+  const std::string who = " (local rank " + std::to_string(o.local_rank) + " of " + std::to_string(o.local_size) + ")";
+  if (id < 0) {
+    return "no CUDA device can be used" + who;
+  }
+  return "CUDA device " + std::to_string(id) + " of " + std::to_string(ndev) + " cannot be used" + who;
+}
+
+//--------------
+// format_bytes
+//--------------
+//
+inline std::string format_bytes(const size_t bytes)
+{
+  const char* unit[] = {"bytes", "KiB", "MiB", "GiB", "TiB"};
+  double v = static_cast<double>(bytes);
+  int u = 0;
+  while (v >= 1024.0 && u < 4) {
+    v = v / 1024.0;
+    u++;
+  }
+  char text[64];
+  std::snprintf(text, sizeof(text), (u == 0) ? "%.0f %s" : "%.2f %s", v, unit[u]);
+  return text;
+}
+
+//------------------
+// cuda_device_line
+//------------------
+// The device part of Backend::describe() for the CUDA back end.
+//
+inline std::string cuda_device_line(const int id, const int ndev, const char* model, const int major, const int minor,
+    const size_t freeBytes, const size_t totalBytes, const Options& o)
+{
+  return "CUDA device " + std::to_string(id) + " of " + std::to_string(ndev) + " (" + model + ", compute capability "
+      + std::to_string(major) + "." + std::to_string(minor) + "), " + format_bytes(freeBytes) + " of "
+      + format_bytes(totalBytes) + " free at start, local rank " + std::to_string(o.local_rank) + " of "
+      + std::to_string(o.local_size) + (o.sync ? ", waiting after every launch" : "");
+}
+
+// A block of device memory. 'handle' is what callers of the interface see
+// and do arithmetic on; 'addr' is what the runtime and the function objects
+// use. On a real device they are equal. The host runtime hands out handles
+// that are not addresses, so that host code which dereferences a device
+// pointer fails on a CPU as it would with a GPU.
+struct DevBlock
+{
+  void* handle = nullptr;
+  void* addr = nullptr;
+};
+
+enum class MemKind { vectors, matrices, work };
+
+//----------
+// Registry
+//----------
+// The live blocks of device memory of one back end. Every handle that
+// enters an operation is looked up here, with the length the operation is
+// going to use.
+//
+class Registry
+{
+  public:
+    struct Entry
+    {
+      size_t bytes = 0;
+      char* addr = nullptr;
+      MemKind kind = MemKind::work;
+      size_t unit = 0;  // vector blocks: bytes of one vector
+    };
+
+    void add(const DevBlock& block, const size_t bytes, const MemKind kind, const size_t unit)
+    {
+      Entry e;
+      e.bytes = bytes;
+      e.addr = static_cast<char*>(block.addr);
+      e.kind = kind;
+      e.unit = unit;
+      blocks_[reinterpret_cast<std::uintptr_t>(block.handle)] = e;
+    }
+
+    // The block that holds [handle, handle + bytes) entirely, or null.
+    const Entry* find(const void* handle, const size_t bytes, std::uintptr_t& start) const
+    {
+      const std::uintptr_t h = reinterpret_cast<std::uintptr_t>(handle);
+      std::map<std::uintptr_t, Entry>::const_iterator it = blocks_.upper_bound(h);
+      if (it == blocks_.begin()) {
+        return nullptr;
+      }
+      --it;
+      const std::uintptr_t offset = h - it->first;
+      if (offset > it->second.bytes || bytes > it->second.bytes - offset) {
+        return nullptr;
+      }
+      start = it->first;
+      return &it->second;
+    }
+
+    // Take out the block that starts at 'handle'.
+    bool remove(const void* handle, DevBlock& block, Entry& entry)
+    {
+      std::map<std::uintptr_t, Entry>::iterator it = blocks_.find(reinterpret_cast<std::uintptr_t>(handle));
+      if (it == blocks_.end()) {
+        return false;
+      }
+      block.handle = reinterpret_cast<void*>(it->first);
+      block.addr = it->second.addr;
+      entry = it->second;
+      blocks_.erase(it);
+      return true;
+    }
+
+    // Take out any block; false when none is left.
+    bool pop(DevBlock& block)
+    {
+      if (blocks_.empty()) {
+        return false;
+      }
+      Entry entry;
+      return remove(reinterpret_cast<void*>(blocks_.begin()->first), block, entry);
+    }
+
+    MemoryUse use() const
+    {
+      MemoryUse m;
+      for (std::map<std::uintptr_t, Entry>::const_iterator it = blocks_.begin(); it != blocks_.end(); ++it) {
+        if (it->second.kind == MemKind::vectors) {
+          m.vectors += it->second.bytes;
+        } else if (it->second.kind == MemKind::matrices) {
+          m.matrices += it->second.bytes;
+        } else {
+          m.work += it->second.bytes;
+        }
+      }
+      return m;
+    }
+
+    size_t size() const
+    {
+      return blocks_.size();
+    }
+
+  private:
+    std::map<std::uintptr_t, Entry> blocks_;
+};
+
+// A device array of the back end itself: handle and number of values.
+template <class T>
+struct DevArray
+{
+  T* p = nullptr;
+  size_t cap = 0;
+};
+
+//--------
+// Matrix
+//--------
+// Device copy of one FSILS matrix with its halo lists and coupled faces.
+//
+class Matrix
+{
+  public:
+    int dof = 0;
+    int nNo = 0;
+    int mynNo = 0;
+    int nnz = 0;
+    size_t len = 0;    // values of a vector: dof*nNo
+    size_t owned = 0;  // values of the nodes this process owns: dof*mynNo
+    bool hasValues = false;
+    DevArray<int> rowPtr, colPtr;
+    DevArray<double> val;
+
+    // halo, see matrix_set_halo
+    size_t nPack = 0;
+    size_t nHalo = 0;
+    DevArray<int> packNode, haloNode, haloOff, haloPos;
+    DevArray<double> haloBuf;
+
+    // coupled faces, see matrix_set_faces
+    size_t nFaces = 0;
+    size_t nEntries = 0;
+    size_t nsd = 0;
+    size_t faceSegLen = 0;  // entries of the longest segment
+    DevArray<int> fOff, fMid, fScat, fLim, fNode, fFace;
+    DevArray<double> fVal, fS;
+};
+
+//-----------------
+// structure_error
+//-----------------
+// Why this is not a matrix structure the kernels can use, or "". The
+// kernels index with these numbers without looking, on the device.
+//
+inline std::string structure_error(const int dof, const int nNo, const int mynNo, const int nnz, const int* rowPtr,
+    const int* colPtr)
+{
+  if (dof != 3 && dof != 4) {
+    return "only 3 or 4 unknowns per node are supported, not " + std::to_string(dof);
+  }
+  if (nNo < 0 || nnz < 0 || mynNo < 0 || mynNo > nNo) {
+    return "invalid sizes nNo = " + std::to_string(nNo) + ", mynNo = " + std::to_string(mynNo) + ", nnz = "
+        + std::to_string(nnz);
+  }
+  if ((nNo > 0 && rowPtr == nullptr) || (nnz > 0 && colPtr == nullptr)) {
+    return "rowPtr or colPtr is null";
+  }
+  for (int i = 0; i < nNo; i++) {
+    const int first = rowPtr[2 * static_cast<size_t>(i)];
+    const int last = rowPtr[2 * static_cast<size_t>(i) + 1];
+    // An empty row has last = first - 1.
+    if (first < 0 || last >= nnz || last < first - 1) {
+      return "row " + std::to_string(i) + " runs from block " + std::to_string(first) + " to " + std::to_string(last)
+          + ", outside the " + std::to_string(nnz) + " blocks of the matrix";
+    }
+  }
+  for (int j = 0; j < nnz; j++) {
+    if (colPtr[j] < 0 || colPtr[j] >= nNo) {
+      return "block " + std::to_string(j) + " has column " + std::to_string(colPtr[j]) + ", outside the "
+          + std::to_string(nNo) + " nodes";
+    }
+  }
+  return "";
+}
+
+//------------
