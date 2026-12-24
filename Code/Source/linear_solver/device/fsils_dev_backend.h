@@ -696,6 +696,9 @@ class BackendImpl : public Backend
       if (A->nnz > 0 && Val == nullptr) {
         fail_(what, "Val is null");
       }
+      // Values that have not arrived are not values, also when they were to
+      // replace earlier ones: a copy that fails may have overwritten a part.
+      A->hasValues = false;
       upload_(A->val.p, Val, static_cast<size_t>(A->dof) * static_cast<size_t>(A->dof) * static_cast<size_t>(A->nnz), what);
       A->hasValues = true;
     }

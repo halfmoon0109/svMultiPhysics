@@ -128,7 +128,8 @@ class Backend
     virtual void matrix_set_halo(Matrix* A, int nPack, const int* packNode, int nHalo, const int* haloNode,
         const int* haloOff, const int* haloPos) = 0;
 
-    // Values, dof*dof*nnz of them; sent before every solve.
+    // Values, dof*dof*nnz of them; sent before every solve. If the call
+    // fails the matrix has no values, also when it had some before.
     virtual void matrix_set_values(Matrix* A, const double* Val) = 0;
 
     // Coupled faces of add_bc_mul, flattened; sent before every solve

@@ -90,8 +90,10 @@ const size_t GRID_BLOCK_TERMS = 4096;       // terms of the longest segment per 
 const size_t GRID_MAX_SEG_BLOCKS = 512;     // blocks of a segment at most
 const size_t GRID_MAX_BLOCKS = 2147483647;  // blocks of a grid at most
 
-// Where the host back end starts to number its handles (fsils_dev_host.cpp).
+// Where the host back ends of a process start to number their handles, and
+// the page in whose multiples they step (fsils_dev_host.cpp).
 const std::uintptr_t HOST_FIRST_HANDLE = 0x0060000000000000ull;
+const std::uintptr_t HOST_HANDLE_PAGE = 4096;
 
 const double NaN = std::numeric_limits<double>::quiet_NaN();
 
@@ -2404,6 +2406,18 @@ void test_spy_failures()
       be->matrix_set_values(A, val.data());
       be->spmv(A, v, v + 12);
     });
+    // The same for values that were to replace earlier ones: the copy may
+    // have overwritten a part of them.
+    s.log.failUpload = 1;
+    spy_fails("matrix_set_values passes on the error when the copy of new values fails", "matrix_set_values",
+        [&]() { be->matrix_set_values(A, val.data()); });
+    refused("spy", "spmv", "no values yet",
+        "recording runtime: spmv is refused after new values of a matrix that had values could not be sent",
+        [&]() { be->spmv(A, v, v + 12); });
+    accepted("recording runtime: matrix_set_values works after the copy of new values failed, and spmv after it", [&]() {
+      be->matrix_set_values(A, val.data());
+      be->spmv(A, v, v + 12);
+    });
     accepted("recording runtime: shutdown after values that could not be sent", [&]() { be->shutdown(); });
     s.clean("matrix_set_values with a failing copy");
   }
@@ -4549,11 +4563,10 @@ void test_handle_fault(Pass& pass)
 //-------------------
 // test_host_handles
 //-------------------
-// Host back end: the handles of a new back end are numbered from
-// 0x0060000000000000 in steps of whole pages, so that here, and only here,
-// a test can name the handle of a device array that is not a vector, and
-// can make blocks that would touch if the gap between two blocks were not
-// there.
+// Host back end: the handles are numbered in steps of whole pages, one block
+// after the other, so that here, and only here, a test can name the handle
+// of a device array that is not a vector, and can make blocks that would
+// touch if the gap between two blocks were not there.
 //
 void test_host_handles(Pass& pass)
 {
@@ -4561,22 +4574,33 @@ void test_host_handles(Pass& pass)
   std::unique_ptr<Backend> owner(make_backend(pass));
   Backend* be = owner.get();
   const StructureCase ok;
-  Matrix* A = be->matrix_create(3, ok.nNo, ok.mynNo, ok.nnz, ok.rowPtr.data(), ok.colPtr.data());
+  // A matrix without nodes has no arrays, and its vectors are blocks of one
+  // value: the block made next, the first array of matrix A, has the handle
+  // two pages after such a vector.
   Matrix* E = be->matrix_create(3, 0, 0, 0, nullptr, nullptr);
-  double* inner = reinterpret_cast<double*>(HOST_FIRST_HANDLE);  // the first array of matrix A
+  double* probe = be->vec_create(E, 1);
+  Matrix* A = be->matrix_create(3, ok.nNo, ok.mynNo, ok.nnz, ok.rowPtr.data(), ok.colPtr.data());
+  double* inner = reinterpret_cast<double*>(reinterpret_cast<std::uintptr_t>(probe) + 2 * HOST_HANDLE_PAGE);
   const MemoryUse before = be->memory_use();
   refused(pass, "vec_destroy", "", "vec_destroy: the handle of an array of a matrix, which is no vector, is refused",
       [&]() { be->vec_destroy(inner); });
   refused(pass, "vec_zero", "", "vec_zero: the handle of an array of a matrix is refused as a vector",
       [&]() { be->vec_zero(A, inner); });
-  refused(pass, "vec_zero", "", "vec_zero: the handle of an array of a matrix is refused as a vector without values",
-      [&]() { be->vec_zero(E, inner); });
+  // For vectors without values the text of the refusal shows that the
+  // handle is one of this back end: the array is long enough for them, and
+  // a handle the back end does not know is refused with other words.
+  refused(pass, "vec_zero", "was not made for a matrix",
+      "vec_zero: the handle of an array of a matrix is refused as a vector without values", [&]() { be->vec_zero(E, inner); });
+  refused(pass, "vec_zero", "is not a device vector of this back end",
+      "vec_zero: the handle one page before the first array of a matrix, which is in the gap after the block before it, "
+      "is refused as unknown", [&]() { be->vec_zero(E, reinterpret_cast<double*>(reinterpret_cast<std::uintptr_t>(inner) - HOST_HANDLE_PAGE)); });
   MemoryUse now = be->memory_use();
   check(now.matrices == before.matrices && before.matrices == 412, "memory_use" + tag
       + ": the arrays of the matrix are still there after their handle was refused as a vector",
       num(now.matrices) + " bytes");
   accepted("matrix_destroy" + tag + ": the matrix whose array was refused as a vector is destroyed without an error", [&]() {
     be->matrix_destroy(A);
+    be->vec_destroy(probe);
     be->matrix_destroy(E);
   });
 
@@ -4614,6 +4638,43 @@ void test_host_handles(Pass& pass)
       "vec_zero: the handle one value past a block that ends one value before a page boundary is refused",
       [&]() { be->vec_zero(Q, p + 1024); });
   accepted("shutdown" + tag + ": the back end of the handle checks", [&]() { be->shutdown(); });
+}
+
+//-------------------
+// test_two_backends
+//-------------------
+// Two back ends of one kind in one process: what one of them made is
+// nothing to the other. The first is used before the second is made, and
+// both make the same things: handles that a back end numbered by itself
+// would be the same in both.
+//
+void test_two_backends(Pass& pass)
+{
+  const std::string tag = ", " + pass.tag;
+  const StructureCase ok;
+  std::unique_ptr<Backend> first(make_backend(pass));
+  Matrix* A1 = first->matrix_create(3, ok.nNo, ok.mynNo, ok.nnz, ok.rowPtr.data(), ok.colPtr.data());
+  double* v1 = first->vec_create(A1, 2);
+  std::unique_ptr<Backend> second(make_backend(pass));
+  Matrix* A2 = second->matrix_create(3, ok.nNo, ok.mynNo, ok.nnz, ok.rowPtr.data(), ok.colPtr.data());
+  double* v2 = second->vec_create(A2, 2);
+  check(v1 != v2, "vec_create" + tag + ": two back ends that are alive do not hand out the same handle");
+  refused(pass, "vec_zero", "is not a device vector of this back end", "vec_zero: the vector of another back end is refused",
+      [&]() { second->vec_zero(A2, v1); });
+  refused(pass, "vec_zero", "is not a device vector of this back end",
+      "vec_zero: the vector of a back end that was made later is refused", [&]() { first->vec_zero(A1, v2); });
+  refused(pass, "vec_destroy", "", "vec_destroy: the vectors of another back end are refused", [&]() { second->vec_destroy(v1); });
+  const size_t len = first->vec_len(A1);
+  std::vector<double> values(len, 1.5), back(len, 0.0);
+  accepted("vec_upload, vec_download" + tag + ": a back end still works with its vectors after another one refused them", [&]() {
+    first->vec_upload(A1, v1 + len, values.data());
+    first->vec_download(A1, back.data(), v1 + len);
+  });
+  check(back == values, "vec_download" + tag + ": a vector that another back end refused holds what was sent to it");
+  accepted("shutdown" + tag + ": the two back ends shut down one after the other", [&]() {
+    first->shutdown();
+    second->shutdown();
+  });
 }
 
 //==============================
@@ -4880,6 +4941,7 @@ void run_backend_pass(Pass& pass)
     group(pass, "handles", [&]() { test_handle_fault(pass); });
     group(pass, "handles of the host back end", [&]() { test_host_handles(pass); });
   }
+  group(pass, "two back ends", [&]() { test_two_backends(pass); });
   group(pass, "bookkeeping", [&]() { test_bookkeeping(pass); });
 
   check(pass.reductionsOrderShows >= 100, "reductions, " + pass.tag

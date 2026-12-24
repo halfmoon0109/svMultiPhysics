@@ -9,14 +9,15 @@
 //   - Device memory is separate memory. A new block is filled with bytes
 //     0xFF: its doubles are NaN and its integers -1, so that whatever is
 //     read before it was written shows.
-//   - The handle of a block is not its address. The handles of a back end
-//     start at 0x0060000000000000, outside every user address space, so that
-//     host code which dereferences a device pointer is stopped by the
-//     operating system, as it would be with a GPU. Two blocks never touch:
-//     at least one page that belongs to no block lies between them, so the
-//     handle just past the end of a block is not the handle of the next, and
-//     a request that runs past the end of its block is refused instead of
-//     continuing in the next.
+//   - The handle of a block is not its address. Handles start at
+//     0x0060000000000000, outside every user address space, so that host
+//     code which dereferences a device pointer is stopped by the operating
+//     system, as it would be with a GPU. Two blocks never touch: at least
+//     one page that belongs to no block lies between them, so the handle
+//     just past the end of a block is not the handle of the next, and a
+//     request that runs past the end of its block is refused instead of
+//     continuing in the next. No handle is handed out twice in a process,
+//     by whichever host back end: what one back end made, another refuses.
 //   - A launch runs the threads of a grid of blocks, one after the other,
 //     through the same for_thread, reduce_thread_sum and reduce_tree_step as
 //     the CUDA kernels. With Options::grid_reduce a reduction uses the grid
@@ -38,9 +39,12 @@ namespace fsils_dev {
 
 namespace {
 
-// Handles are handed out from here upward, in steps of whole pages.
+// Handles are handed out from here upward, in steps of whole pages, by one
+// counter for all host back ends of the process: no two of them hand out
+// the same handle, so a vector of one back end is unknown to another.
 const std::uintptr_t FIRST_HANDLE = 0x0060000000000000ull;
 const std::uintptr_t HANDLE_PAGE = 4096;
+std::uintptr_t next_handle = FIRST_HANDLE;
 
 //-------------
 // HostRuntime
@@ -145,7 +149,6 @@ class HostRuntime
   private:
     bool grid_;
     bool reverse_;
-    std::uintptr_t next_handle = FIRST_HANDLE;
 };
 
 };
