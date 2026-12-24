@@ -13,9 +13,16 @@ of the FSILS library of an existing build and runs the test on 1, 2 and 4
 MPI processes.
 
 A defect is 'detected' when a run fails (its exit status is not 0), dies or
-does not end within its time limit; the runs of a defect stop at the first
-that detects it. A defect that is not detected is a hole in the tests, or a
-change that no test can see: every such line needs an explanation.
+hangs; the runs of a defect stop at the first that detects it. A defect
+that is not detected is a hole in the tests, or a change that no test can
+see: every such line needs an explanation.
+
+A run hangs when it writes nothing for --quiet seconds, or does not end
+within --timeout seconds. The test runs with --verbose, which prints every
+check, so that a program that is alive keeps writing: on a machine that
+other programs use as well, a run on as many processes as there are cores
+can take fifty times what it takes alone, and the time a run takes says
+little about whether it still makes progress.
 
 Each defect is a textual replacement in one file. A text that does not
 occur exactly once in its file is reported as 'MUTATION DID NOT APPLY': the
@@ -36,15 +43,11 @@ usage: mutate_solver.py SOURCE_DIR BUILD_DIR WORK_DIR [options] [index ...]
 options:
   --list            print the defects with their numbers and stop
   --check           only see whether every defect applies to the sources
+  --quiet S         a run that writes nothing for S seconds hangs (default
+                    60; the longest silence of a run without a defect is
+                    printed with the first line)
   --timeout S       upper limit for one run of the test in seconds (default
-                    900). A run is also stopped after 15 times what the run
-                    without a defect took on that number of processes, but
-                    not before --min-limit seconds.
-  --min-limit S     see --timeout (default 60). On a machine that other
-                    programs use as well, a run on as many processes as there
-                    are cores can take many times what it takes alone: a
-                    defect reported as 'does not end' is worth a second run
-                    with a larger value.
+                    900)
   --np "1 2 4"      the numbers of processes
   --mpirun "CMD"    the launcher (default: mpirun --oversubscribe, with
                     --allow-run-as-root for root)
@@ -63,6 +66,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 S = 'device/fsils_dev_solver.cpp'
@@ -524,44 +528,80 @@ def first_error(text):
     return (lines[0] if lines else text.strip()[-300:])[:300]
 
 
-def run_test(launcher, exe, np_, limit):
+def run_test(launcher, exe, np_, limit, quiet):
     """One run of the solver part of the test. Returns (verdict, detail,
-    seconds); the verdict is None when the run passed."""
-    command = launcher + ['-np', str(np_), exe, '--only', 'solver']
+    seconds, longest silence); the verdict is None when the run passed."""
+    command = launcher + ['-np', str(np_), exe, '--only', 'solver', '--verbose']
     start = time.time()
-    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    try:
-        out, err = proc.communicate(timeout=limit)
-    except subprocess.TimeoutExpired:
-        # The launcher takes its processes down when it is asked to end;
-        # what is left of this executable afterwards is ended by its path.
-        proc.terminate()
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    parts = {'out': [], 'err': []}
+    state = {'last': start, 'silence': 0.0}
+
+    def pump(stream, into):
+        while True:
+            chunk = stream.read1(1 << 16)
+            if not chunk:
+                break
+            now = time.time()
+            state['silence'] = max(state['silence'], now - state['last'])
+            state['last'] = now
+            into.append(chunk)
+
+    threads = [threading.Thread(target=pump, args=(proc.stdout, parts['out']), daemon=True),
+               threading.Thread(target=pump, args=(proc.stderr, parts['err']), daemon=True)]
+    for t in threads:
+        t.start()
+
+    hangs = None
+    while True:
         try:
-            proc.communicate(timeout=20)
+            proc.wait(timeout=0.5)
+            break
         except subprocess.TimeoutExpired:
+            pass
+        now = time.time()
+        if now - state['last'] > quiet:
+            hangs = 'the program hangs: it wrote nothing for %d s' % quiet
+        elif now - start > limit:
+            hangs = 'the program does not end within %d s' % limit
+        if hangs:
+            # The launcher takes its processes down when it is asked to end;
+            # what is left of this executable afterwards is ended by its path.
+            proc.terminate()
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            proc.communicate()
-        subprocess.run(['pkill', '-KILL', '-f', '^' + re.escape(exe) + ' '], capture_output=True)
-        return 'the program does not end within %d s' % limit, '', time.time() - start
+                proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                proc.wait()
+            subprocess.run(['pkill', '-KILL', '-f', '^' + re.escape(exe) + ' '], capture_output=True)
+            break
+    for t in threads:
+        t.join(timeout=20)
     seconds = time.time() - start
-    if proc.returncode == 0:
-        return None, '', seconds
+    out = b''.join(parts['out']).decode(errors='replace')
+    err = b''.join(parts['err']).decode(errors='replace')
+
     fails = [l for l in out.split('\n') if l.startswith('FAIL') or l.startswith('ERROR')]
+    nFail = len([l for l in fails if l.startswith('FAIL')])
+    first = fails[0][:300] if fails else ''
+    if hangs:
+        return hangs + (' (%d check(s) failed before)' % nFail if nFail else ''), first, seconds, state['silence']
+    if proc.returncode == 0:
+        return None, '', seconds, state['silence']
     if fails:
-        errors = [l for l in fails if l.startswith('ERROR')]
-        how = '%d check(s) fail' % len([l for l in fails if l.startswith('FAIL')]) + (', then the program stops with an error' if errors else '')
-        return how, fails[0][:300], seconds
+        how = '%d check(s) fail' % nFail + (', then the program stops with an error' if nFail < len(fails) else '')
+        return how, first, seconds, state['silence']
     lines = [l for l in err.strip().split('\n') if l.strip()]
-    return 'the program died (status %d)' % proc.returncode, (lines[0][:300] if lines else ''), seconds
+    return 'the program died (status %d)' % proc.returncode, (lines[0][:300] if lines else ''), seconds, state['silence']
 
 
 def main():
     args = sys.argv[1:]
     timeout = 900
-    floor = 60
+    quiet = 60
     nps = [1, 2, 4]
     launcher = None
     listing = check_only = False
@@ -572,14 +612,14 @@ def main():
             listing = True
         elif a == '--check':
             check_only = True
-        elif a in ('--timeout', '--min-limit', '--np', '--mpirun'):
+        elif a in ('--timeout', '--quiet', '--np', '--mpirun'):
             if not args:
                 fail(a + ' needs a value')
             value = args.pop(0)
             if a == '--timeout':
                 timeout = int(value)
-            elif a == '--min-limit':
-                floor = int(value)
+            elif a == '--quiet':
+                quiet = int(value)
             elif a == '--np':
                 nps = [int(n) for n in value.split()]
             else:
@@ -658,7 +698,6 @@ def main():
 
     exe = os.path.join(work, 'fsils_dev_test_mutant')
     mut = os.path.join(work, 'mutant.o')
-    limits = {n: timeout for n in nps}
     results = []
 
     def report(i, verdict, detail=''):
@@ -683,18 +722,18 @@ def main():
             continue
 
         verdict = None
+        took = []
         for n in nps:
-            how, detail, seconds = run_test(launcher, exe, n, limits[n])
+            how, detail, seconds, silence = run_test(launcher, exe, n, timeout, quiet)
             if how is not None:
                 verdict = ('detected on %d process(es): %s' % (n, how), detail)
                 break
-            if i == 0:
-                limits[n] = min(timeout, max(floor, int(15 * seconds) + 1))
+            took.append('%d: %.0f s, longest silence %.0f s' % (n, seconds, silence))
         if i == 0:
             if verdict is not None:
                 report(i, 'THE TEST DOES NOT PASS WITHOUT A DEFECT, ' + verdict[0], verdict[1])
                 fail('the run without a defect has to pass before defects are tried')
-            report(i, 'passes on %s process(es); time limits %s s' % (', '.join(str(n) for n in nps), ', '.join(str(limits[n]) for n in nps)))
+            report(i, 'passes (processes: seconds) ' + '; '.join(took))
         elif verdict is not None:
             report(i, verdict[0], verdict[1])
         else:
