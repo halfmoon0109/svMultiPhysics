@@ -31,7 +31,8 @@ namespace fsils_dev {
 // cuda_check
 //------------
 // Every call into CUDA goes through here: a failure names the operation
-// of the interface, the call and its line.
+// of the interface, the call and its line. 'hint' is added unless the
+// device simply has no memory left, which no earlier launch explains.
 //
 static void cuda_check(const cudaError_t err, const char* call, const int line, const char* what, const char* hint)
 {
@@ -40,7 +41,8 @@ static void cuda_check(const cudaError_t err, const char* call, const int line, 
     // or the check after the next launch would report this failure again.
     cudaGetLastError();
     throw std::runtime_error(std::string("[fsils_dev cuda] ") + what + ": " + call + " failed at fsils_dev_cuda.cu:"
-        + std::to_string(line) + ": " + cudaGetErrorName(err) + ", " + cudaGetErrorString(err) + hint);
+        + std::to_string(line) + ": " + cudaGetErrorName(err) + ", " + cudaGetErrorString(err)
+        + (err == cudaErrorMemoryAllocation ? "" : hint));
   }
 }
 
@@ -100,8 +102,16 @@ class CudaRuntime
       size_t freeBytes = 0, totalBytes = 0;
       CUDA_OK(cudaMemGetInfo(&freeBytes, &totalBytes), what.c_str());
       describe_ = cuda_device_line(id, ndev, prop.name, prop.major, prop.minor, freeBytes, totalBytes, options);
+      // One launch over no entries. The kernels of this file are built for
+      // the compute capabilities given to the build (CMAKE_CUDA_ARCHITECTURES);
+      // if this device can load none of them, that is found here, with the
+      // device named, and not at the first launch of a solve.
+      for_kernel<<<1, BLOCK_THREADS>>>(static_cast<size_t>(0), Copy{nullptr, nullptr});
+      CUDA_OK(cudaGetLastError(), what.c_str());
+      CUDA_OK(cudaDeviceSynchronize(), what.c_str());
       // A fault inside a kernel surfaces at whatever call comes next, unless the back end waits after every launch.
-      hint_ = options.sync ? "" : " (if a kernel faulted earlier, this call only reports it: set Options::sync to find the launch)";
+      hint_ = options.sync ? "" : " (if a kernel faulted earlier, this call only reports it: Options::sync, which"
+          " SV_FSILS_DEVICE_SYNC=1 sets, makes the back end wait after every launch and so names the one that failed)";
     }
 
     const char* name() const
@@ -123,9 +133,15 @@ class CudaRuntime
       return block;
     }
 
+    // A kernel launched earlier may still use the block, and cudaFree is
+    // not documented to wait for it: wait first. The block is released
+    // also when the wait reports an error; that error is the one thrown.
     void free(const DevBlock& block, const char* what)
     {
-      CUDA_OK(cudaFree(block.addr), what);
+      const cudaError_t waited = cudaDeviceSynchronize();
+      const cudaError_t freed = cudaFree(block.addr);
+      cuda_check(waited, "cudaDeviceSynchronize() before cudaFree(block.addr)", __LINE__, what, hint_);
+      cuda_check(freed, "cudaFree(block.addr)", __LINE__, what, hint_);
     }
 
     void upload(void* dev, const void* host, const size_t bytes, const char* what)

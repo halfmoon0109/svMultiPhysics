@@ -26,9 +26,11 @@
 //     FSILS. With Options::reverse the blocks and threads run in descending
 //     order, which no result may depend on.
 //
-// Compile without fused multiply-add (-ffp-contract=off; the CMake file
-// does): the arithmetic is then the same on every machine, and the same as
-// that of the CUDA back end built with --fmad=false.
+// Compile without fused multiply-add: the arithmetic is then the same on
+// every machine, and the same as that of the CUDA back end built with
+// --fmad=false. The CMake file adds the option for the compilers it knows
+// one for (-ffp-contract=off for GCC and Clang) and says so at configure
+// time when it knows none.
 
 #include "fsils_dev_backend.h"
 

@@ -69,11 +69,27 @@ if(SV_USE_CUDA)
   set_source_files_properties(device/fsils_dev_cuda.cu PROPERTIES COMPILE_OPTIONS "--fmad=false")
 endif()
 # The same for the host side: on AArch64 the compiler would otherwise fuse
-# a*b+c, on x86-64 this changes nothing unless FMA is enabled.
+# a*b+c, on x86-64 this changes nothing unless FMA is enabled. The option
+# depends on the compiler. For the Intel compiler SimVascularDependentOptions
+# sets it for all sources. -Mnofma for the NVIDIA compilers was not tried:
+# no such compiler was at hand when this was written. With a compiler for
+# which no option is known the host back end and the host part of the
+# solver may differ from the GPU in the last bits: the build says so.
+set(FSILS_DEV_HOST_SOURCES device/fsils_dev_host.cpp device/fsils_dev_solver.cpp device/fsils_dev_test.cpp
+  device/fsils_dev_test_backend.cpp device/fsils_dev_test_solver.cpp)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(device/fsils_dev_host.cpp device/fsils_dev_solver.cpp device/fsils_dev_test.cpp
-    device/fsils_dev_test_backend.cpp device/fsils_dev_test_solver.cpp
-    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  set_source_files_properties(${FSILS_DEV_HOST_SOURCES} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "NVHPC|PGI")
+  set_source_files_properties(${FSILS_DEV_HOST_SOURCES} PROPERTIES COMPILE_OPTIONS "-Mnofma")
+elseif(NOT CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
+  set(FSILS_DEV_FMA_NOTE "FSILS device solver: no option is known that keeps the ${CMAKE_CXX_COMPILER_ID} compiler from "
+    "fusing a*b+c in device/fsils_dev_host.cpp and device/fsils_dev_solver.cpp. If it does, the host back end does "
+    "not have the bits of the CUDA back end. Add the option of this compiler to Source/linear_solver/CMakeLists.txt.")
+  if(SV_USE_CUDA)
+    message(WARNING ${FSILS_DEV_FMA_NOTE})
+  else()
+    message(STATUS ${FSILS_DEV_FMA_NOTE})
+  endif()
 endif()
 
 add_library(${lib} ${SV_LIBRARY_TYPE} ${CSRCS})

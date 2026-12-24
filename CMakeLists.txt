@@ -123,6 +123,19 @@ set(SV_APPLE_CMAKE_ARGS)
 # is not passed on: an empty value would hide what CMake finds by itself.
 set(SV_CUDA_CMAKE_ARGS)
 if(SV_USE_CUDA)
+  # The compute capability the kernels are built for must be named (see
+  # Code/CMakeLists.txt). The check is repeated here so that it fails when
+  # this project is configured and not later, in the middle of the build.
+  # The environment variable is handed on as a setting: the inner project
+  # is configured while this one is built, possibly in another environment.
+  if((NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "") AND NOT "$ENV{CUDAARCHS}" STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES "$ENV{CUDAARCHS}")
+  endif()
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "")
+    message(FATAL_ERROR "SV_USE_CUDA needs the compute capability of the GPUs the solver will run on: add "
+      "-DCMAKE_CUDA_ARCHITECTURES=<number> (90 for H100 and GH200, 80 for A100; with CMake 3.24 or later "
+      "'native' builds for the GPU of this machine) or set the environment variable CUDAARCHS.")
+  endif()
   foreach(var CMAKE_CUDA_COMPILER CMAKE_CUDA_HOST_COMPILER CMAKE_CUDA_ARCHITECTURES CMAKE_CUDA_FLAGS)
     if(DEFINED ${var} AND NOT "${${var}}" STREQUAL "")
       list(APPEND SV_CUDA_CMAKE_ARGS "-D${var}:STRING=${${var}}")

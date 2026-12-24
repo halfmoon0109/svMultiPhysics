@@ -39,7 +39,17 @@ Project(SV)
 # the FSILS library are built in other directories.
 option(SV_USE_CUDA "Build the CUDA back end of the FSILS device solver (needs the CUDA toolkit)" OFF)
 if(SV_USE_CUDA)
+  # The kernels are built for the compute capabilities named here. Without
+  # one the CUDA compiler takes its oldest, and a newer GPU then runs the
+  # kernels only through the just-in-time compiler of its driver, or not
+  # at all.
+  if((NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "") AND "$ENV{CUDAARCHS}" STREQUAL "")
+    message(FATAL_ERROR "SV_USE_CUDA needs the compute capability of the GPUs the solver will run on: add "
+      "-DCMAKE_CUDA_ARCHITECTURES=<number> (90 for H100 and GH200, 80 for A100; with CMake 3.24 or later "
+      "'native' builds for the GPU of this machine) or set the environment variable CUDAARCHS.")
+  endif()
   enable_language(CUDA)
+  message(STATUS "FSILS device solver: CUDA back end for the compute capabilities ${CMAKE_CUDA_ARCHITECTURES}")
 endif()
 #-----------------------------------------------------------------------------
 

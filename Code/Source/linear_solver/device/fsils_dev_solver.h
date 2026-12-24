@@ -117,7 +117,9 @@ class SolverError : public std::runtime_error
 //
 //   mgs   modified Gram-Schmidt, the sequence of FSILS: for every earlier
 //         vector one dot product and one update. With the host back end in
-//         the order of FSILS the solve has the bits of the CPU solver.
+//         the order of FSILS the solve has the bits of the CPU solver,
+//         unless the compiler fuses a*b+c in FSILS itself (the device
+//         sources are compiled without that, see the CMake file).
 //   cgs2  classical Gram-Schmidt, applied twice: all dot products of a pass
 //         in one launch and one MPI reduction, all updates in a second
 //         launch. Four launches per Krylov vector instead of two for every
