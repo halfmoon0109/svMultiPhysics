@@ -45,6 +45,9 @@
 #include <string>
 #include <vector>
 
+// dup, dup2, close: stdout and stderr of a process are read back
+#include <unistd.h>
+
 namespace fsils_dev_test {
 
 namespace {
@@ -286,12 +289,21 @@ Part make_part(const Mesh& mesh, const std::uint64_t order = 0)
   return part;
 }
 
-Vector<int> to_vector(const std::vector<int>& v)
+// Copies v to 'out', in the memory 'out' has if the size stays.
+void fill(Vector<int>& out, const std::vector<int>& v)
 {
-  Vector<int> out(static_cast<int>(v.size()));
+  if (out.size() != static_cast<int>(v.size())) {
+    out.resize(static_cast<int>(v.size()));
+  }
   for (size_t i = 0; i < v.size(); i++) {
     out(static_cast<int>(i)) = v[i];
   }
+}
+
+Vector<int> to_vector(const std::vector<int>& v)
+{
+  Vector<int> out;
+  fill(out, v);
   return out;
 }
 
@@ -308,6 +320,12 @@ struct Problem
   Part part;
   FSILS_commuType commu;
   FSILS_lhsType lhs;
+  std::vector<int> gOf;  // global number of every node, in the numbering of the lhs
+
+  // What fsils_lhs_create is given. Kept, and filled in place while the
+  // sizes stay, so that the memory FSILS takes for an lhs that is made again
+  // does not depend on what this test frees in between.
+  Vector<int> gNodes, rowPtr, colPtr;
 
   Problem(const Mesh& m, const int nFaces, const std::uint64_t order = 0) : mesh(m), part(make_part(m, order))
   {
@@ -323,17 +341,25 @@ struct Problem
   Problem(const Problem&) = delete;
   Problem& operator=(const Problem&) = delete;
 
-  // Makes the lhs (again).
+  // Makes the lhs (again, without freeing it first, if it exists).
   void create(const int nFaces)
   {
-    Vector<int> gNodes = to_vector(part.gnode), rowPtr = to_vector(part.rowPtr), colPtr = to_vector(part.colPtr);
+    fill(gNodes, part.gnode);
+    fill(rowPtr, part.rowPtr);
+    fill(colPtr, part.colPtr);
     fsils_lhs_create(lhs, commu, mesh.gnNo, part.nNo(), part.nnz(), gNodes, rowPtr, colPtr, nFaces);
+    gOf.assign(static_cast<size_t>(part.nNo()), 0);
+    for (int a = 0; a < part.nNo(); a++) {
+      gOf[lhs.map(a)] = part.gnode[a];
+    }
   }
 
   // Another mesh, or another order of the nodes, in the same lhs.
-  void recreate(const Mesh& m, const int nFaces, const std::uint64_t order)
+  void recreate(const Mesh& m, const int nFaces, const std::uint64_t order, const bool freeFirst = true)
   {
-    fsils_lhs_free(lhs);
+    if (freeFirst) {
+      fsils_lhs_free(lhs);
+    }
     mesh = m;
     part = make_part(m, order);
     create(nFaces);
@@ -368,7 +394,9 @@ double cell_value(const Family family, const std::uint64_t seed, const int cell,
 //---------------
 // matrix_values
 //---------------
-// The values FSILS gets from this process: the sum over its cells.
+// The values FSILS gets from this process: the sum over its cells. FSILS
+// keeps the place of every block when it renumbers the nodes, so the place
+// in the structure of the part is the place in the lhs.
 //
 Array<double> matrix_values(const Problem& p, const int dof, const Family family, const std::uint64_t seed)
 {
@@ -396,12 +424,12 @@ Array<double> matrix_values(const Problem& p, const int dof, const Family family
 // A vector in the numbering of the lhs whose values depend on the global
 // node number: every process that holds a node has the same values for it.
 //
-Array<double> global_vector(const Problem& p, const int dof, const std::uint64_t seed)
+Array<double> global_vector(const Problem& p, const int dof, const std::uint64_t seed, const double scale = 1.0)
 {
   Array<double> v(dof, p.lhs.nNo);
-  for (int a = 0; a < p.part.nNo(); a++) {
+  for (int Ac = 0; Ac < p.lhs.nNo; Ac++) {
     for (int i = 0; i < dof; i++) {
-      v(i, p.lhs.map(a)) = dyadic(key(seed, static_cast<std::uint64_t>(p.part.gnode[a]), static_cast<std::uint64_t>(i)));
+      v(i, Ac) = scale * dyadic(key(seed, static_cast<std::uint64_t>(p.gOf[Ac]), static_cast<std::uint64_t>(i)));
     }
   }
   return v;
@@ -427,6 +455,8 @@ Array<double> local_vector(const Problem& p, const int dof, const std::uint64_t 
 //-------------
 // The ways the cells are split among the processes of this run.
 //
+enum { mesh_one = 0, mesh_slabs = 1, mesh_quadrants = 2, mesh_layer_last = 3, mesh_layer_first = 4, mesh_lumps = 5 };
+
 std::vector<Mesh> make_meshes()
 {
   const int P = size;
@@ -467,9 +497,190 @@ std::vector<Mesh> make_meshes()
   return meshes;
 }
 
-//-------------------
+//--------
+// on_all
+//--------
+// Is it true on every process? Collective.
+//
+bool on_all(const bool mine)
+{
+  int in = mine ? 1 : 0, out = 0;
+  MPI_Allreduce(&in, &out, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+  return out == 1;
+}
+
+// Is it true on any process? Collective.
+bool on_any(const bool mine)
+{
+  int in = mine ? 1 : 0, out = 0;
+  MPI_Allreduce(&in, &out, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+  return out == 1;
+}
+
+//-------------
+// nodes_where
+//-------------
+// The nodes of this process, in its own numbering, at the places of the
+// grid that 'inside' accepts.
+//
+template <class F>
+std::vector<int> nodes_where(const Problem& p, const F& inside)
+{
+  std::vector<int> nodes;
+  for (int a = 0; a < p.part.nNo(); a++) {
+    const std::array<int, 3> at = p.mesh.place(p.part.grid[a]);
+    if (inside(at[0], at[1], at[2])) {
+      nodes.push_back(a);
+    }
+  }
+  return nodes;
+}
+
+// Values at those nodes that depend on the global node number.
+Array<double> nodal_values(const Problem& p, const std::vector<int>& nodes, const int rows, const std::uint64_t seed)
+{
+  Array<double> v(rows, static_cast<int>(nodes.size()));
+  for (size_t a = 0; a < nodes.size(); a++) {
+    for (int i = 0; i < rows; i++) {
+      v(i, static_cast<int>(a)) = dyadic(key(seed, static_cast<std::uint64_t>(p.part.gnode[nodes[a]]), static_cast<std::uint64_t>(i)));
+    }
+  }
+  return v;
+}
+
+//------------
+// make_faces
+//------------
+// The four faces of a problem, made through the FSILS API as a solver
+// makes them:
+//
+//   0  Neumann, the plane i = 0, 'dof0' components
+//   1  Neumann, the plane j = 0 between the planes of faces 0 and 2,
+//      'dof1' components. Its flow rate derivative is not its pressure load
+//      (fsils_bc_update), and entries are appended to it for nodes of the
+//      face, for nodes off the face, and for each of them twice
+//      (fsils_bc_append_flowrate_derivative).
+//   2  Dirichlet, the plane i = nx, first component fixed
+//   3  Neumann, the top k = nz, away from the three others
+//
+// Which process holds how much of a face depends on the mesh: one process
+// all of it, several with common nodes, or some none. With 'overlap' face 1
+// also takes the corner node (0, 0, 0) of face 0, which exactly one process
+// holds.
+//
+void make_faces(Problem& p, const int dof0, const int dof1, const bool overlap)
+{
+  const int nx = p.mesh.nx, nz = p.mesh.nz;
+
+  const std::vector<int> f0 = nodes_where(p, [&](const int i, int, int) { return i == 0; });
+  fsils_bc_create(p.lhs, 0, BcType::BC_TYPE_Neu, to_vector(f0), nodal_values(p, f0, dof0, 31));
+
+  const std::vector<int> f1 = nodes_where(p, [&](const int i, const int j, const int k) {
+    return (j == 0 && i >= 1 && i < nx) || (overlap && i == 0 && j == 0 && k == 0);
+  });
+  fsils_bc_create(p.lhs, 1, BcType::BC_TYPE_Neu, to_vector(f1), nodal_values(p, f1, dof1, 32));
+  fsils_bc_update(p.lhs, 1, nodal_values(p, f1, dof1, 32), nodal_values(p, f1, dof1, 33));
+  std::vector<int> extra = nodes_where(p, [&](const int i, const int j, int) { return i == 1 && j <= 1; });
+  extra.insert(extra.end(), extra.begin(), extra.end());
+  fsils_bc_append_flowrate_derivative(p.lhs, p.lhs.face[1], to_vector(extra), nodal_values(p, extra, dof1, 34));
+
+  // FSILS adds up what the processes that hold a node pass for it: each
+  // passes its share of the 1 that leaves a component free.
+  const std::vector<int> f2 = nodes_where(p, [&](const int i, int, int) { return i == nx; });
+  Array<double> mask(3, static_cast<int>(f2.size()));
+  for (size_t a = 0; a < f2.size(); a++) {
+    mask(0, static_cast<int>(a)) = 0.0;
+    mask(1, static_cast<int>(a)) = 1.0 / p.part.holders[f2[a]];
+    mask(2, static_cast<int>(a)) = 1.0 / p.part.holders[f2[a]];
+  }
+  fsils_bc_create(p.lhs, 2, BcType::BC_TYPE_Dir, to_vector(f2), mask);
+
+  const std::vector<int> f3 = nodes_where(p, [&](const int i, const int j, const int k) {
+    return k == nz && i >= 1 && i < nx && j >= 1;
+  });
+  fsils_bc_create(p.lhs, 3, BcType::BC_TYPE_Neu, to_vector(f3), nodal_values(p, f3, dof0, 35));
+}
+
+//-------------
+// scale_faces
+//-------------
+// Fills the scaled vectors of the Neumann faces as the preconditioner of
+// FSILS does it, with a scaling of this test in place of the diagonal: the
+// tests of the solver layer call the solvers without fsils_solve.
+//
+void scale_faces(Problem& p, const int dof)
+{
+  const auto weight = [&](const int Ac, const int i) {
+    return 0.75 + 0.25 * dyadic(key(77, static_cast<std::uint64_t>(p.gOf[Ac]), static_cast<std::uint64_t>(i)));
+  };
+  for (auto& face : p.lhs.face) {
+    if (face.bGrp != BcType::BC_TYPE_Neu) {
+      continue;
+    }
+    const int n = std::min(face.dof, dof);
+    for (int a = 0; a < face.nNo; a++) {
+      for (int i = 0; i < n; i++) {
+        face.scaled_unit_pressure_load(i, a) = face.unit_pressure_load(i, a) * weight(face.glob(a), i);
+      }
+    }
+    for (int a = 0; a < face.flowrate_derivative.ncols(); a++) {
+      for (int i = 0; i < n; i++) {
+        face.scaled_flowrate_derivative(i, a) = face.flowrate_derivative(i, a) * weight(face.flowrate_derivative_node_indices(a), i);
+      }
+    }
+  }
+}
+
+typedef std::array<double, 4> Resistances;
+
+// The resistances of the faces that the tests couple. Small enough to leave
+// the matrices of this test well conditioned, large enough to change every
+// digit of a solution.
+const Resistances res_none = {0.0, 0.0, 0.0, 0.0};
+const Resistances res_all = {0.03, -0.02, 0.0, 0.025};
+const Resistances res_two = {0.03, -0.02, 0.0, 0.0};
+
+//--------
+// couple
+//--------
+// What fsils_solve does with its arguments incL and res: a Neumann face
+// with a resistance is coupled.
+//
+void couple(Problem& p, const Resistances& res)
+{
+  for (int faIn = 0; faIn < p.lhs.nFaces; faIn++) {
+    auto& face = p.lhs.face[faIn];
+    face.incFlag = true;
+    face.coupledFlag = (face.bGrp == BcType::BC_TYPE_Neu && res[faIn] != 0.0);
+    if (face.coupledFlag) {
+      face.res = res[faIn];
+    }
+  }
+}
+
+// face.nS is written by the solvers; a value they do not produce shows
+// which faces they wrote.
+const double nS_mark = -7.0;
+
+void mark_nS(Problem& p)
+{
+  for (auto& face : p.lhs.face) {
+    face.nS = nS_mark;
+  }
+}
+
+std::vector<double> read_nS(const Problem& p)
+{
+  std::vector<double> nS;
+  for (const auto& face : p.lhs.face) {
+    nS.push_back(face.nS);
+  }
+  return nS;
+}
+
+//------------------
 // BackendUnderTest
-//-------------------
+//------------------
 // A back end with the options of one run of the tests.
 //
 struct BackendUnderTest
@@ -492,6 +703,10 @@ std::unique_ptr<fsils_dev::Backend> make_backend(const bool grid, const bool rev
 
 // Does FSILS itself, as it was compiled, fuse a*b+c? See fsils_uses_fma().
 bool fsils_fused = false;
+
+// The largest relative difference between a device solve and FSILS that a
+// check accepted where the bits of FSILS are not expected.
+double worst_difference = 0.0;
 
 //----------------
 // fsils_uses_fma
@@ -536,12 +751,95 @@ bool check_elementwise(const Array<double>& got, const Array<double>& expected, 
   return check_same_bits(expected.data(), got.data(), static_cast<size_t>(got.size()), name);
 }
 
+// Checks of a sum of products: the bits of FSILS if the back end adds up in
+// its order, else the difference that another order of the terms can make,
+// which is a few units of rounding of the sum of their sizes ('scale').
+bool check_sum(const double got, const double expected, const double scale, const bool exact, const std::string& name)
+{
+  if (exact) {
+    return check_same_bits(&expected, &got, 1, name);
+  }
+  const double a[2] = {scale, expected}, d[2] = {scale, got};
+  return check_close(a, d, 2, 1.0e-13, name);
+}
+
 // Host copy of a device vector.
 Array<double> fetch(fsils_dev::System& sys, const int dof, const int nNo, const double* d)
 {
   Array<double> h(dof, nNo);
   sys.download(h, d);
   return h;
+}
+
+std::string text_of(const double v)
+{
+  char text[40];
+  std::snprintf(text, sizeof(text), "%.17g", v);
+  return text;
+}
+
+//-----------------
+// test_face_lists
+//-----------------
+// flatten_faces() against the faces of the lhs: the lists of the two loops
+// of add_bc_mul, face after face.
+//
+void test_face_lists(const Problem& p, const int dof, const fsils_dev::FaceLists& faces, const std::string& where)
+{
+  const FSILS_lhsType& lhs = p.lhs;
+  std::string wrong;
+  bool anyCoupled = false;
+  int ncomp = 0;
+  if (faces.count() != lhs.nFaces || faces.gOff.size() != static_cast<size_t>(lhs.nFaces) + 1
+      || faces.sOff.size() != static_cast<size_t>(lhs.nFaces) + 1) {
+    wrong = "the number of faces";
+  }
+  for (int faIn = 0; faIn < lhs.nFaces && wrong.empty(); faIn++) {
+    const auto& face = lhs.face[faIn];
+    const std::string f = "face " + std::to_string(faIn) + ": ";
+    const int nG = faces.gOff[faIn + 1] - faces.gOff[faIn], nS = faces.sOff[faIn + 1] - faces.sOff[faIn];
+    if (!face.coupledFlag) {
+      if (nG != 0 || nS != 0 || faces.coef[faIn] != 0.0) {
+        wrong = f + "a face that is not coupled has entries or a coefficient";
+      }
+      continue;
+    }
+    anyCoupled = true;
+    ncomp = std::min(face.dof, dof);
+    if (faces.coef[faIn] != face.res) {
+      wrong = f + "the coefficient is not face.res";
+    } else if (nG != face.flowrate_derivative_node_indices.size() || nS != face.nNo) {
+      wrong = f + "the numbers of entries are " + std::to_string(nG) + " and " + std::to_string(nS);
+    } else if (faces.ncomp != ncomp) {
+      wrong = f + "ncomp is " + std::to_string(faces.ncomp);
+    }
+    for (int a = 0; a < nG && wrong.empty(); a++) {
+      const int e = faces.gOff[faIn] + a;
+      if (faces.gNode[e] != face.flowrate_derivative_node_indices(a)) {
+        wrong = f + "a node of the gather list";
+      }
+      for (int i = 0; i < ncomp && wrong.empty(); i++) {
+        if (faces.gVal[static_cast<size_t>(ncomp) * e + i] != face.scaled_flowrate_derivative(i, a)) {
+          wrong = f + "a value of the gather list";
+        }
+      }
+    }
+    for (int a = 0; a < nS && wrong.empty(); a++) {
+      const int e = faces.sOff[faIn] + a;
+      if (faces.sNode[e] != face.glob(a)) {
+        wrong = f + "a node of the scatter list";
+      }
+      for (int i = 0; i < ncomp && wrong.empty(); i++) {
+        if (faces.sVal[static_cast<size_t>(ncomp) * e + i] != face.scaled_unit_pressure_load(i, a)) {
+          wrong = f + "a value of the scatter list";
+        }
+      }
+    }
+  }
+  if (wrong.empty() && faces.coupled != anyCoupled) {
+    wrong = "FaceLists::coupled";
+  }
+  check(wrong.empty(), where + "flatten_faces gives the lists of the two loops of add_bc_mul, face after face", wrong);
 }
 
 //-----------------
@@ -553,18 +851,26 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
 {
   const std::string where = "[" + p.mesh.name + ", dof " + std::to_string(dof) + ", " + b.label + "] ";
   FSILS_lhsType& lhs = p.lhs;
-  const int nNo = lhs.nNo;
+  const int nNo = lhs.nNo, mynNo = lhs.mynNo;
   const bool exact = b.serialOrder && !fsils_fused;
+  const bool exchanges = (lhs.commu.nTasks != 1 && lhs.cS.size() != 0 && lhs.nReq > 0);
 
   fsils_dev::Profile profile;
   fsils_dev::System sys(*b.be, lhs, dof, profile);
   check(sys.len() == static_cast<size_t>(dof) * static_cast<size_t>(nNo), where + "System::len is dof times the nodes of the lhs");
   check(sys.matches(lhs), where + "System::matches the lhs it was made from");
+  {
+    const FSILS_lhsType copy = lhs;
+    check(lhs.nnz == 0 || !sys.matches(copy), where + "System::matches no other lhs, even one with the same contents");
+  }
 
   const Array<double> Val = matrix_values(p, dof, Family::general, 11);
   sys.set_values(Val);
   const size_t len = sys.len();
-  double* w = sys.work(6);
+  double* w = sys.work(8);
+  check(sys.work(8) == w && sys.work(3) == w, where + "System::work keeps its vectors while no more are asked for");
+  long expected[fsils_dev::Profile::nClasses] = {0, 0, 0, 0, 0, 0};
+  expected[fsils_dev::Profile::transfers]++;
 
   // mul
   const Array<double> X = global_vector(p, dof, 21);
@@ -572,7 +878,11 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
   spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof, Val, X, KX);
   sys.upload(w, X);
   sys.mul(w, w + len);
-  check_elementwise(fetch(sys, dof, nNo, w + len), KX, where + "System::mul gives what fsils_spar_mul_vv gives");
+  const Array<double> devKX = fetch(sys, dof, nNo, w + len);
+  check_elementwise(devKX, KX, where + "System::mul gives what fsils_spar_mul_vv gives");
+  expected[fsils_dev::Profile::transfers] += 2;
+  expected[fsils_dev::Profile::product]++;
+  expected[fsils_dev::Profile::halo] += exchanges ? 1 : 0;
 
   // commu
   Array<double> C = local_vector(p, dof, 22);
@@ -580,25 +890,1960 @@ void test_operations(Problem& p, const int dof, BackendUnderTest& b)
   sys.commu(w);
   fsils_commuv(lhs, dof, C);
   check_elementwise(fetch(sys, dof, nNo, w), C, where + "System::commu gives what fsils_commuv gives");
+  expected[fsils_dev::Profile::transfers] += 2;
+  expected[fsils_dev::Profile::halo] += exchanges ? 1 : 0;
 
-  // dot and norm
+  // dot and norm. The sizes of the terms of a sum are bounded by the norms.
   const Array<double> U = local_vector(p, dof, 23), V = local_vector(p, dof, 24);
   sys.upload(w, U);
   sys.upload(w + len, V);
   const double dotDev = sys.dot(w, w + len);
-  const double dotRef = dot::fsils_dot_v(dof, lhs.mynNo, lhs.commu, U, V);
+  const double dotRef = dot::fsils_dot_v(dof, mynNo, lhs.commu, U, V);
   const double normDev = sys.norm(w);
-  const double normRef = norm::fsi_ls_normv(dof, lhs.mynNo, lhs.commu, U);
-  if (exact) {
-    check_same_bits(&dotRef, &dotDev, 1, where + "System::dot has the bits of fsils_dot_v");
-    check_same_bits(&normRef, &normDev, 1, where + "System::norm has the bits of fsi_ls_normv");
-  } else {
-    // Relative to the norms of the vectors: the terms cancel.
-    const double scale = normRef * norm::fsi_ls_normv(dof, lhs.mynNo, lhs.commu, V);
-    const double a[2] = {scale, dotRef}, d[2] = {scale, dotDev};
-    check_close(a, d, 2, 1.0e-13, where + "System::dot is fsils_dot_v up to rounding");
-    check_close(&normRef, &normDev, 1, 1.0e-13, where + "System::norm is fsi_ls_normv up to rounding");
+  const double normRef = norm::fsi_ls_normv(dof, mynNo, lhs.commu, U);
+  const double normV = norm::fsi_ls_normv(dof, mynNo, lhs.commu, V);
+  check_sum(dotDev, dotRef, normRef * normV, exact, where + "System::dot gives what fsils_dot_v gives");
+  check_sum(normDev, normRef, normRef, exact, where + "System::norm gives what fsi_ls_normv gives");
+  expected[fsils_dev::Profile::transfers] += 2;
+  expected[fsils_dev::Profile::reductions] += 2;
+
+  // mdot: the dot products of four vectors with a fifth
+  std::vector<Array<double>> Uj;
+  for (int j = 0; j < 4; j++) {
+    Uj.push_back(local_vector(p, dof, 30 + static_cast<std::uint64_t>(j)));
+    sys.upload(w + (2 + j) * len, Uj[j]);
   }
+  double mdotDev[4] = {0.0, 0.0, 0.0, 0.0};
+  sys.mdot(w + 2 * len, 4, w + len, mdotDev);
+  for (int j = 0; j < 4; j++) {
+    const double ref = dot::fsils_dot_v(dof, mynNo, lhs.commu, Uj[j], V);
+    const double scale = norm::fsi_ls_normv(dof, mynNo, lhs.commu, Uj[j]) * normV;
+    check_sum(mdotDev[j], ref, scale, exact, where + "System::mdot, vector " + std::to_string(j) + ", gives what fsils_dot_v gives");
+  }
+  expected[fsils_dev::Profile::transfers] += 4;
+  expected[fsils_dev::Profile::reductions]++;
+
+  // The element-wise operations, one after the other on the same vector.
+  Array<double> Y = V;
+  const double a = 0.6180339887498949;
+  sys.axpy(a, w, w + len);
+  omp_la::omp_sum_v(dof, nNo, a, Y, U);
+  check_elementwise(fetch(sys, dof, nNo, w + len), Y, where + "System::axpy is y = y + a x of omp_sum_v");
+  sys.scal(-1.0 / 3.0, w + len);
+  omp_la::omp_mul_v(dof, nNo, -1.0 / 3.0, Y);
+  check_elementwise(fetch(sys, dof, nNo, w + len), Y, where + "System::scal is x = a x of omp_mul_v");
+  sys.div(1.7, w + len);
+  Y = Y / 1.7;
+  check_elementwise(fetch(sys, dof, nNo, w + len), Y, where + "System::div is x = x / a");
+  sys.sub_rev(w, w + len);
+  Y = U - Y;
+  check_elementwise(fetch(sys, dof, nNo, w + len), Y, where + "System::sub_rev is u = r - u");
+  const double coef[4] = {0.5, -1.25, 1.0 / 7.0, 3.0};
+  sys.maxpy(w + 2 * len, 4, coef, w + len);
+  for (int j = 0; j < 4; j++) {
+    omp_la::omp_sum_v(dof, nNo, coef[j], Y, Uj[j]);
+  }
+  check_elementwise(fetch(sys, dof, nNo, w + len), Y, where + "System::maxpy is the sequence of updates y = y + c_j U_j of omp_sum_v");
+  sys.copy(w + len, w + 7 * len);
+  check_elementwise(fetch(sys, dof, nNo, w + 7 * len), Y, where + "System::copy copies");
+  sys.zero(w + 7 * len);
+  check_elementwise(fetch(sys, dof, nNo, w + 7 * len), Array<double>(dof, nNo), where + "System::zero sets a vector to 0");
+  check_elementwise(fetch(sys, dof, nNo, w), U, where + "System::download gives back what System::upload sent");
+  expected[fsils_dev::Profile::updates] += 7;
+  expected[fsils_dev::Profile::transfers] += 8;
+
+  // Coupled faces. Faces 0, 1 and 3 are coupled; then none is.
+  couple(p, res_all);
+  scale_faces(p, dof);
+  fsils_dev::FaceLists faces;
+  const int problem = fsils_dev::flatten_faces(lhs, dof, faces);
+  check(problem == 0, where + "flatten_faces accepts faces without a common node", fsils_dev::face_problem_text(problem));
+  test_face_lists(p, dof, faces, where);
+  size_t withoutFaces = 0;
+  if (on_all(problem == 0)) {
+    sys.set_faces(faces);
+    const Array<double> Y0 = global_vector(p, dof, 25);
+    Array<double> YB = Y0;
+    add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, X, YB);
+    sys.upload(w, X);
+    sys.upload(w + len, Y0);
+    sys.add_bc(w, w + len);
+    const Array<double> devYB = fetch(sys, dof, nNo, w + len);
+    if (exact) {
+      check_same_bits(YB.data(), devYB.data(), static_cast<size_t>(YB.size()), where + "System::add_bc gives what add_bc_mul gives");
+    } else {
+      check_close(YB.data(), devYB.data(), static_cast<size_t>(YB.size()), 1.0e-12, where + "System::add_bc gives what add_bc_mul gives up to rounding");
+    }
+    withoutFaces = bit_differences(YB.data(), Y0.data(), static_cast<size_t>(YB.size()));
+    expected[fsils_dev::Profile::transfers] += 4;
+    expected[fsils_dev::Profile::faces]++;
+  }
+
+  // Control: the faces must matter in the comparison above. (They change
+  // the vector on the processes that hold nodes of a coupled face.)
+  check(on_any(withoutFaces > 0), where + "control: a comparison with add_bc_mul that leaves the coupled faces out differs");
+
+  // With no face coupled the lists are empty and add_bc() leaves the
+  // vector as it is, as add_bc_mul does.
+  couple(p, res_none);
+  const int problemNone = fsils_dev::flatten_faces(lhs, dof, faces);
+  check(problemNone == 0 && !faces.coupled && faces.count() == lhs.nFaces && faces.gNode.empty() && faces.sNode.empty(),
+      where + "flatten_faces of faces none of which is coupled: no entries, every face in its place");
+  sys.set_faces(faces);
+  const Array<double> before = fetch(sys, dof, nNo, w + len);
+  sys.add_bc(w, w + len);
+  const Array<double> after = fetch(sys, dof, nNo, w + len);
+  check_same_bits(before.data(), after.data(), static_cast<size_t>(after.size()),
+      where + "System::add_bc leaves the vector as it is when no face is coupled, as add_bc_mul");
+  expected[fsils_dev::Profile::transfers] += 3;
+
+  bool counted = true;
+  std::string counts;
+  for (int c = 0; c < fsils_dev::Profile::nClasses; c++) {
+    counted = counted && (profile.calls[c] == expected[c]) && (profile.seconds[c] == 0.0);
+    counts += std::to_string(profile.calls[c]) + "/" + std::to_string(expected[c]) + " ";
+  }
+  check(counted, where + "the profile counts every operation in its class (found/expected: products, halo exchanges, faces, "
+      "reductions, updates, transfers) and measures no time unless asked", counts);
+
+  // What the System refuses.
+  if (lhs.nnz > 0) {
+    check_throws([&] { sys.set_values(Array<double>(dof * dof, lhs.nnz + 1)); }, "[fsils_dev] the matrix values are|expected",
+        where + "System::set_values refuses values of another shape");
+    check_throws([&] { sys.upload(w, Array<double>(dof + 1, nNo)); }, "[fsils_dev] a vector of|was passed for a system of",
+        where + "System::upload refuses a vector of another shape");
+  }
+  if (exchanges && lhs.cS[0].n > 0) {
+    FSILS_lhsType broken = lhs;
+    broken.cS[0].ptr(0) = lhs.nNo;
+    fsils_dev::Profile unused;
+    check_throws([&] { fsils_dev::System bad(*b.be, broken, dof, unused); },
+        "[fsils_dev] the communication lists of the lhs name node " + std::to_string(lhs.nNo),
+        where + "System refuses communication lists that name a node the lhs does not have");
+  }
+
+  // Control: lists of fsils_commuv that are as long as the right ones and
+  // name nodes of the lhs, but in another order than the neighbour has
+  // them, must show in the comparison of the product.
+  bool swapped = false;
+  FSILS_lhsType wrong = lhs;
+  if (lhs.commu.nTasks != 1 && lhs.cS.size() != 0) {
+    for (int i = 0; i < lhs.nReq; i++) {
+      if (wrong.cS[i].iP > rank && wrong.cS[i].n >= 2) {
+        std::swap(wrong.cS[i].ptr(0), wrong.cS[i].ptr(1));
+        swapped = true;
+      }
+    }
+  }
+  if (on_any(swapped)) {
+    fsils_dev::Profile unused;
+    fsils_dev::System other(*b.be, wrong, dof, unused);
+    other.set_values(Val);
+    double* v = other.work(2);
+    other.upload(v, X);
+    other.mul(v, v + len);
+    Array<double> wrongKX(dof, nNo);
+    other.download(wrongKX, v + len);
+    const size_t differ = bit_differences(KX.data(), wrongKX.data(), static_cast<size_t>(KX.size()));
+    check(on_any(differ > 0), where + "control: a product with exchange lists in another order than the neighbour's differs from fsils_spar_mul_vv");
+  }
+}
+
+
+//------
+// Case
+//------
+// One solve: the solver, its limits and what it solves.
+//
+struct Case
+{
+  std::string name;
+  bool gmres = true;       // else CG
+  double relTol = 1.0e-8;
+  double absTol = 1.0e-14;
+  int mItr = 20;
+  int sD = 30;
+  double rhsScale = 1.0;   // the right-hand side is this times numbers of size 1
+  Resistances res = res_none;
+  std::uint64_t seed = 1;
+
+  // What the CPU solver of FSILS is expected to do with the case, so that
+  // the case tests what its name says.
+  bool success = true;
+  int minItr = 0;
+
+  // The limits end the solve, not the tolerances: the number of steps does
+  // not depend on rounding.
+  bool sameSteps = false;
+};
+
+FSILS_subLsType make_ls(const double relTol, const double absTol, const int mItr, const int sD)
+{
+  FSILS_subLsType ls;
+  ls.success = false;
+  ls.mItr = mItr;
+  ls.sD = sD;
+  ls.itr = 0;
+  ls.cM = 0;
+  ls.cN = 0;
+  ls.cD = 0;
+  ls.reserve = 0;
+  ls.absTol = absTol;
+  ls.relTol = relTol;
+  ls.iNorm = 0.0;
+  ls.fNorm = 0.0;
+  ls.dB = 3.0;  // gmres_v reads it when its iteration limit is 0
+  ls.callD = 0.0;
+  return ls;
+}
+
+//---------
+// Outcome
+//---------
+// What a solve left behind.
+//
+struct Outcome
+{
+  bool taken = true;  // false: the device solver left the solve to the CPU
+  std::string whyNot;
+  Array<double> X;
+  int itr = 0;
+  bool success = false;
+  double iNorm = 0.0, fNorm = 0.0, dB = 0.0, callD = 0.0;
+  std::vector<double> nS;
+  std::string error;         // text of the exception that ended the solve, if one did
+  bool solverError = false;  // it was a fsils_dev::SolverError
+
+  void take(const FSILS_subLsType& ls, const Array<double>& R, const Problem& p)
+  {
+    X = R;
+    itr = ls.itr;
+    success = ls.success;
+    iNorm = ls.iNorm;
+    fNorm = ls.fNorm;
+    dB = ls.dB;
+    callD = ls.callD;
+    nS = read_nS(p);
+  }
+
+  std::string summary() const
+  {
+    return "itr " + std::to_string(itr) + ", success " + std::to_string(success) + ", iNorm " + text_of(iNorm) + ", fNorm "
+        + text_of(fNorm) + ", dB " + text_of(dB);
+  }
+};
+
+Outcome cpu_solve(Problem& p, const int dof, const Case& c, const Array<double>& Val, const Array<double>& R0)
+{
+  Outcome out;
+  mark_nS(p);
+  FSILS_subLsType ls = make_ls(c.relTol, c.absTol, c.mItr, c.sD);
+  Array<double> R = R0;
+  if (c.gmres) {
+    gmres::gmres_v(p.lhs, ls, dof, Val, R);
+  } else {
+    cgrad::cgrad_v(p.lhs, ls, dof, Val, R);
+  }
+  out.take(ls, R, p);
+  return out;
+}
+
+Outcome device_solve(fsils_dev::Solver& solver, Problem& p, const int dof, const Case& c, const Array<double>& Val,
+    const Array<double>& R0, fsils_dev::ArnoldiTrace* trace = nullptr)
+{
+  Outcome out;
+  mark_nS(p);
+  FSILS_subLsType ls = make_ls(c.relTol, c.absTol, c.mItr, c.sD);
+  Array<double> R = R0;
+  solver.trace = trace;
+  if (c.gmres) {
+    out.taken = solver.gmres_v(p.lhs, ls, dof, Val, R);
+    out.whyNot = solver.why_not();
+  } else {
+    solver.cgrad_v(p.lhs, ls, dof, Val, R);
+  }
+  solver.trace = nullptr;
+  out.take(ls, R, p);
+  return out;
+}
+
+// Tolerances for a device solve that is not expected to have the bits of
+// FSILS (classical Gram-Schmidt, sums in the order of a GPU, or an FSILS
+// compiled with fused multiply-add).
+//
+// tol_same_steps: both solvers made the same steps. In exact arithmetic
+// they then hold the same iterate; they differ by the rounding of their
+// sums (some 600 terms: below 1e-13 relative to the sizes of the terms)
+// and of the orthogonalisation, carried through at most 100 steps and
+// amplified by the condition of the system, which is below 100 for the
+// matrices of this test. 1e-9 leaves two orders of magnitude.
+//
+// tol_other_steps, times relTol: the solvers stopped at different steps,
+// each with a residual below relTol |b|. Two such solutions differ by at
+// most 2 relTol times the condition of the system, relative to the
+// solution.
+const double tol_same_steps = 1.0e-9;
+const double tol_other_steps = 200.0;
+
+// The numbers of steps may differ by a step that rounding moves across the
+// tolerance, and by the restart that step may cause.
+const int itr_margin = 2;
+
+//---------
+// compare
+//---------
+// A device solve against the CPU solve of FSILS for the same system.
+//
+void compare(const std::string& name, const Outcome& cpu, const Outcome& dev, const bool exact, const Case& c)
+{
+  if (!check(dev.taken, name + ": the device solver takes the solve", dev.whyNot)) {
+    return;
+  }
+  const size_t n = static_cast<size_t>(cpu.X.size());
+  const std::string both = "FSILS: " + cpu.summary() + "; device: " + dev.summary();
+  check(dev.X.nrows() == cpu.X.nrows() && dev.X.ncols() == cpu.X.ncols(), name + ": the solution has the shape of the right-hand side");
+
+  // The norm of the right-hand side is taken on the host by the routine of
+  // FSILS, and face.nS by compute_coupled_face_norms: the same bits always.
+  check_same_bits(&cpu.iNorm, &dev.iNorm, 1, name + ": ls.iNorm has the bits FSILS gives it");
+  check(cpu.nS.size() == dev.nS.size() && bit_differences(cpu.nS.data(), dev.nS.data(), cpu.nS.size()) == 0,
+      name + ": face.nS of every face is left as FSILS leaves it");
+  check(dev.success == cpu.success, name + ": ls.success as FSILS", both);
+
+  if (exact) {
+    check_same_bits(cpu.X.data(), dev.X.data(), n, name + ": the solution has the bits of FSILS");
+    check(dev.itr == cpu.itr, name + ": ls.itr as FSILS", both);
+    const double a[2] = {cpu.fNorm, cpu.dB}, d[2] = {dev.fNorm, dev.dB};
+    check(bit_differences(a, d, 2) == 0, name + ": ls.fNorm and ls.dB have the bits of FSILS", both);
+    return;
+  }
+
+  const int margin = c.sameSteps ? 0 : itr_margin;
+  check(std::abs(dev.itr - cpu.itr) <= margin, name + ": ls.itr within " + std::to_string(margin) + " of FSILS", both);
+  if (dev.itr == cpu.itr) {
+    check_close(cpu.X.data(), dev.X.data(), n, tol_same_steps, name + ": the solution is that of FSILS up to rounding (same steps)");
+    worst_difference = std::max(worst_difference, relative_difference(cpu.X.data(), dev.X.data(), n));
+
+    // The residual norm the solver reports is small against the numbers it
+    // is computed from: their rounding shows in its leading digits earlier.
+    check_close(&cpu.fNorm, &dev.fNorm, 1, 1.0e-4, name + ": ls.fNorm is that of FSILS up to rounding");
+    check(std::fabs(cpu.dB - dev.dB) <= 1.0e-3 * (1.0 + std::fabs(cpu.dB)), name + ": ls.dB is that of FSILS up to rounding", both);
+  } else {
+    check_close(cpu.X.data(), dev.X.data(), n, tol_other_steps * c.relTol, name + ": the solution is that of FSILS within the tolerance of the solve (other steps)");
+  }
+}
+
+//-------------------
+// reference_arnoldi
+//-------------------
+// The columns h(0..i+1, i) of the Hessenberg matrix of the first cycle of
+// gmres_v, before the rotations, made here with the routines of FSILS in
+// the sequence of gmres_v and its orthogonalize_v.
+//
+std::vector<std::vector<double>> reference_arnoldi(Problem& p, const int dof, const Array<double>& Val, const Array<double>& R,
+    const int steps)
+{
+  FSILS_lhsType& lhs = p.lhs;
+  const int nNo = lhs.nNo, mynNo = lhs.mynNo;
+  std::vector<std::vector<double>> columns;
+  std::vector<Array<double>> u;
+
+  const Array<double> X(dof, nNo);
+  Array<double> first(dof, nNo);
+  spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof, Val, X, first);
+  add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, X, first);
+  first = R - first;
+  const double err = norm::fsi_ls_normv(dof, mynNo, lhs.commu, first);
+  u.push_back(first / err);
+
+  for (int i = 0; i < steps; i++) {
+    Array<double> w(dof, nNo);
+    spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof, Val, u[i], w);
+    add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, u[i], w);
+    std::vector<double> h(static_cast<size_t>(i) + 2);
+    for (int j = 0; j <= i; j++) {
+      h[j] = dot::fsils_dot_v(dof, mynNo, lhs.commu, u[j], w);
+      omp_la::omp_sum_v(dof, nNo, -h[j], w, u[j]);
+    }
+    h[i + 1] = norm::fsi_ls_normv(dof, mynNo, lhs.commu, w);
+    omp_la::omp_mul_v(dof, nNo, 1.0 / h[i + 1], w);
+    columns.push_back(h);
+    u.push_back(w);
+  }
+  return columns;
+}
+
+// The columns one after the other, the first 'count' of them.
+std::vector<double> flat(const std::vector<std::vector<double>>& columns, const size_t count)
+{
+  std::vector<double> all;
+  for (size_t i = 0; i < columns.size() && i < count; i++) {
+    all.insert(all.end(), columns[i].begin(), columns[i].end());
+  }
+  return all;
+}
+
+//---------
+// Variant
+//---------
+// A solver of the device layer for the lhs of one problem, on one of the
+// back ends under test.
+//
+struct Variant
+{
+  std::string label;
+  fsils_dev::Backend* be = nullptr;
+  bool serialOrder = false;
+  fsils_dev::Orthogonalisation orth = fsils_dev::Orthogonalisation::mgs;
+  std::unique_ptr<fsils_dev::Solver> solver;
+
+  bool mgs() const
+  {
+    return orth == fsils_dev::Orthogonalisation::mgs;
+  }
+
+  // Is this solver expected to have the bits of the CPU solver?
+  bool exact() const
+  {
+    return serialOrder && mgs() && !fsils_fused;
+  }
+};
+
+// The first variant is the one closest to FSILS.
+std::vector<Variant> make_variants(std::vector<BackendUnderTest>& backends)
+{
+  std::vector<Variant> variants;
+  for (BackendUnderTest& b : backends) {
+    for (const bool mgs : {true, false}) {
+      Variant v;
+      v.label = b.label + (mgs ? ", mgs" : ", cgs2");
+      v.be = b.be.get();
+      v.serialOrder = b.serialOrder;
+      v.orth = mgs ? fsils_dev::Orthogonalisation::mgs : fsils_dev::Orthogonalisation::cgs2;
+      fsils_dev::SolverOptions options;
+      options.orth = v.orth;
+      v.solver.reset(new fsils_dev::Solver(*v.be, options));
+      variants.push_back(std::move(v));
+    }
+  }
+  return variants;
+}
+
+bool has_exchanges(const FSILS_lhsType& lhs)
+{
+  return lhs.commu.nTasks != 1 && lhs.cS.size() != 0 && lhs.nReq > 0;
+}
+
+bool any_coupled(const FSILS_lhsType& lhs)
+{
+  bool any = false;
+  for (const auto& face : lhs.face) {
+    any = any || face.coupledFlag;
+  }
+  return any;
+}
+
+//--------------
+// check_counts
+//--------------
+// The operations of a solve whose number of steps is known, as the profile
+// counted them: those of the CPU solver for mgs, and for cgs2 two
+// reductions, two updates, a norm and a scaling for every Krylov vector
+// whatever the number of earlier vectors.
+//
+void check_counts(const std::string& name, const fsils_dev::Profile& before, const fsils_dev::Profile& after, const Case& c,
+    const Variant& v, const Problem& p)
+{
+  using fsils_dev::Profile;
+  long expected[Profile::nClasses] = {0, 0, 0, 0, 0, 0};
+  if (c.gmres) {
+    const long cycles = c.mItr, steps = c.sD;
+    expected[Profile::product] = cycles * (1 + steps);
+    expected[Profile::faces] = any_coupled(p.lhs) ? expected[Profile::product] : 0;
+    if (v.mgs()) {
+      // per cycle: one norm, and for step i (from 0) i+1 dot products and a
+      // norm; the residual and its scaling, i+1 updates and a scaling per
+      // step, and one update of the solution per step
+      expected[Profile::reductions] = cycles * (1 + steps * (steps + 3) / 2);
+      expected[Profile::updates] = 1 + cycles * (2 + steps * (steps + 3) / 2 + steps);
+    } else {
+      expected[Profile::reductions] = cycles * (1 + 3 * steps);
+      expected[Profile::updates] = 1 + cycles * (2 + 3 * steps + 1);
+    }
+    expected[Profile::transfers] = 4;
+  } else {
+    expected[Profile::product] = c.mItr;
+    expected[Profile::reductions] = 2L * c.mItr;
+    expected[Profile::updates] = 2 + 4L * c.mItr;
+    expected[Profile::transfers] = 3;
+  }
+  expected[Profile::halo] = has_exchanges(p.lhs) ? expected[Profile::product] : 0;
+
+  bool same = true;
+  std::string counts;
+  for (int k = 0; k < Profile::nClasses; k++) {
+    const long found = after.calls[k] - before.calls[k];
+    same = same && (found == expected[k]);
+    counts += std::to_string(found) + "/" + std::to_string(expected[k]) + " ";
+  }
+  check(same, name + ": the profile counts the operations of " + (c.gmres ? (v.mgs() ? "GMRES with mgs" : "GMRES with cgs2") : "CG")
+      + " (found/expected: products, halo exchanges, faces, reductions, updates, transfers)", counts);
+}
+
+//-----------
+// run_cases
+//-----------
+// Every case with the CPU solver of FSILS and with every variant of the
+// device solver, on copies of the same values and right-hand side.
+//
+void run_cases(Problem& p, const int dof, const std::vector<Case>& cases, std::vector<Variant>& variants, const std::string& faces)
+{
+  for (const Case& c : cases) {
+    const std::string what = "[" + p.mesh.name + ", dof " + std::to_string(dof) + ", " + faces + "] " + c.name;
+    couple(p, c.res);
+    scale_faces(p, dof);
+    const Array<double> Val = matrix_values(p, dof, c.gmres ? Family::general : Family::spd, c.seed);
+    const Array<double> R0 = global_vector(p, dof, 40 + c.seed, c.rhsScale);
+
+    const Outcome cpu = cpu_solve(p, dof, c, Val, R0);
+    check(cpu.success == c.success && cpu.itr >= c.minItr, what + ": FSILS itself does what the case is meant to test (success "
+        + std::to_string(c.success) + ", at least " + std::to_string(c.minItr) + " iterations)", cpu.summary());
+    if (rank == 0 && args.verbose) {
+      std::printf("%s: FSILS %s\n", what.c_str(), cpu.summary().c_str());
+    }
+
+    const bool traced = c.gmres && c.sameSteps && c.mItr > 0;
+    std::vector<std::vector<double>> reference;
+    if (traced) {
+      reference = reference_arnoldi(p, dof, Val, R0, c.sD);
+    }
+    std::vector<std::vector<double>> firstColumns;
+
+    for (size_t iv = 0; iv < variants.size(); iv++) {
+      Variant& v = variants[iv];
+      const std::string name = what + " (" + v.label + ")";
+      fsils_dev::ArnoldiTrace trace;
+      const fsils_dev::Profile before = v.solver->profile();
+      const Outcome dev = device_solve(*v.solver, p, dof, c, Val, R0, &trace);
+      compare(name, cpu, dev, v.exact(), c);
+      if (!dev.taken) {
+        continue;
+      }
+      if (c.sameSteps) {
+        check_counts(name, before, v.solver->profile(), c, v, p);
+      }
+      if (!traced) {
+        continue;
+      }
+
+      // One column for every Arnoldi step, with i + 2 entries in step i of
+      // its cycle.
+      bool shaped = (trace.columns.size() == static_cast<size_t>(c.mItr) * static_cast<size_t>(c.sD));
+      for (size_t k = 0; k < trace.columns.size() && shaped; k++) {
+        shaped = (trace.columns[k].size() == k % static_cast<size_t>(c.sD) + 2);
+      }
+      if (!check(shaped, name + ": Solver::trace holds one column of i + 2 entries for every Arnoldi step",
+          std::to_string(trace.columns.size()) + " columns")) {
+        continue;
+      }
+
+      // The first cycle against the sequence of FSILS made in this test;
+      // all cycles against those of the first variant. For cgs2 this is
+      // the comparison of its Hessenberg matrix with that of mgs: they
+      // differ by rounding, 1e-10 of the largest entry of a column leaves
+      // room for the orthogonality mgs loses.
+      const std::vector<double> ref = flat(reference, reference.size()), got = flat(trace.columns, reference.size());
+      if (v.exact()) {
+        check_same_bits(ref.data(), got.data(), ref.size(), name + ": the Hessenberg columns of the first cycle have the bits of the sequence of FSILS");
+      } else {
+        check_close(ref.data(), got.data(), ref.size(), 1.0e-10, name + ": the Hessenberg columns of the first cycle are those of mgs in FSILS up to rounding");
+      }
+      if (iv == 0) {
+        firstColumns = trace.columns;
+      } else if (firstColumns.size() == trace.columns.size()) {
+        const std::vector<double> a = flat(firstColumns, firstColumns.size()), d = flat(trace.columns, trace.columns.size());
+        if (v.exact() && variants[0].exact()) {
+          check_same_bits(a.data(), d.data(), a.size(), name + ": the Hessenberg columns of all cycles have the bits of those of " + variants[0].label);
+        } else {
+          check_close(a.data(), d.data(), a.size(), 1.0e-10, name + ": the Hessenberg columns of all cycles are those of " + variants[0].label + " up to rounding");
+        }
+      }
+    }
+  }
+}
+
+Case make_case(const std::string& name, const bool gmres, const double relTol, const double absTol, const int mItr, const int sD,
+    const Resistances& res, const std::uint64_t seed, const bool success)
+{
+  Case c;
+  c.name = name;
+  c.gmres = gmres;
+  c.relTol = relTol;
+  c.absTol = absTol;
+  c.mItr = mItr;
+  c.sD = sD;
+  c.res = res;
+  c.seed = seed;
+  c.success = success;
+  return c;
+}
+
+//----------------
+// standard_cases
+//----------------
+//
+std::vector<Case> standard_cases()
+{
+  std::vector<Case> cases;
+  Case c;
+
+  c = make_case("GMRES that converges in its first cycle, no face coupled", true, 1.0e-8, 1.0e-14, 3, 60, res_none, 1, true);
+  c.minItr = 8;
+  cases.push_back(c);
+
+  c = make_case("GMRES with restarts and three coupled faces", true, 1.0e-8, 1.0e-14, 80, 5, res_all, 2, true);
+  c.minItr = 14;
+  cases.push_back(c);
+
+  c = make_case("GMRES, 3 cycles of 6 steps without a tolerance, two coupled faces", true, 0.0, 0.0, 3, 6, res_two, 3, false);
+  c.minItr = 21;
+  c.sameSteps = true;
+  cases.push_back(c);
+
+  c = make_case("GMRES stopped by its iteration limit, no face coupled", true, 1.0e-13, 1.0e-14, 2, 4, res_none, 4, false);
+  c.minItr = 10;
+  c.sameSteps = true;
+  cases.push_back(c);
+
+  c = make_case("GMRES with a right-hand side below absTol, three coupled faces", true, 1.0e-8, 1.0e-6, 20, 10, res_all, 5, true);
+  c.rhsScale = 1.0e-9;
+  cases.push_back(c);
+
+  c = make_case("GMRES with a zero right-hand side and absTol 0", true, 1.0e-8, 0.0, 20, 10, res_two, 6, true);
+  c.rhsScale = 0.0;
+  cases.push_back(c);
+
+  c = make_case("GMRES with an iteration limit of 0", true, 1.0e-8, 1.0e-14, 0, 10, res_all, 7, false);
+  cases.push_back(c);
+
+  c = make_case("CG that converges", false, 1.0e-8, 1.0e-14, 300, 0, res_none, 8, true);
+  c.minItr = 8;
+  cases.push_back(c);
+
+  c = make_case("CG, 9 iterations without a tolerance, faces coupled (CG does not apply them)", false, 0.0, 0.0, 9, 0, res_all, 9, false);
+  c.minItr = 8;
+  c.sameSteps = true;
+  cases.push_back(c);
+
+  c = make_case("CG with a zero right-hand side", false, 1.0e-8, 1.0e-14, 50, 0, res_none, 10, true);
+  c.rhsScale = 0.0;
+  cases.push_back(c);
+
+  c = make_case("CG with a right-hand side below absTol", false, 1.0e-8, 1.0e-6, 50, 0, res_none, 11, true);
+  c.rhsScale = 1.0e-9;
+  cases.push_back(c);
+
+  c = make_case("CG with an iteration limit of 0", false, 1.0e-8, 1.0e-14, 0, 0, res_none, 12, false);
+  cases.push_back(c);
+  return cases;
+}
+
+// For faces of other shapes: one solve of each solver.
+std::vector<Case> short_cases()
+{
+  std::vector<Case> cases;
+  Case c = make_case("GMRES with restarts and three coupled faces", true, 1.0e-8, 1.0e-14, 80, 5, res_all, 13, true);
+  c.minItr = 14;
+  cases.push_back(c);
+  c = make_case("GMRES, 2 cycles of 5 steps without a tolerance, three coupled faces", true, 0.0, 0.0, 2, 5, res_all, 14, false);
+  c.sameSteps = true;
+  cases.push_back(c);
+  c = make_case("CG, 6 iterations without a tolerance, faces coupled (CG does not apply them)", false, 0.0, 0.0, 6, 0, res_all, 15, false);
+  c.sameSteps = true;
+  cases.push_back(c);
+  return cases;
+}
+
+//---------------
+// test_refusals
+//---------------
+// Coupled faces the device path does not take: gmres_v returns false on
+// every process, also on those whose own faces are fine, says why, and has
+// changed nothing.
+//
+void test_refusals(Problem& p, const int dof, std::vector<Variant>& variants, const std::string& faces, const std::string& reason)
+{
+  couple(p, res_all);
+  scale_faces(p, dof);
+  const Array<double> Val = matrix_values(p, dof, Family::general, 16);
+  const Array<double> R0 = global_vector(p, dof, 56);
+  for (Variant& v : variants) {
+    const std::string name = "[" + p.mesh.name + ", dof " + std::to_string(dof) + ", " + faces + "] GMRES (" + v.label + ")";
+    mark_nS(p);
+    FSILS_subLsType ls = make_ls(1.0e-8, 1.0e-14, 10, 10);
+    Array<double> R = R0;
+    const fsils_dev::Counters before = v.be->counters();
+    const long copies = v.solver->structure_copies();
+    const bool taken = v.solver->gmres_v(p.lhs, ls, dof, Val, R);
+    const fsils_dev::Counters after = v.be->counters();
+    check(!taken, name + ": gmres_v returns false, the solve is left to the CPU solver");
+    check(v.solver->why_not() == reason, name + ": why_not() is '" + reason + "'", "'" + v.solver->why_not() + "'");
+    bool marked = true;
+    for (const double nS : read_nS(p)) {
+      marked = marked && (nS == nS_mark);
+    }
+    check(bit_differences(R.data(), R0.data(), static_cast<size_t>(R.size())) == 0 && ls.itr == 0 && ls.iNorm == 0.0 && ls.fNorm == 0.0
+        && ls.dB == 3.0 && !ls.success && marked && after.launches == before.launches && after.uploads == before.uploads
+        && after.downloads == before.downloads && v.solver->structure_copies() == copies,
+        name + ": a refused solve has changed nothing (right-hand side, ls, face.nS) and has sent nothing to the device");
+  }
+}
+
+// A matrix that is d times the identity: the owner of a node holds all of
+// its diagonal.
+Array<double> diagonal_values(const Problem& p, const int dof, const double d)
+{
+  Array<double> Val(dof * dof, p.lhs.nnz);
+  for (int Ac = 0; Ac < p.lhs.mynNo; Ac++) {
+    for (int i = 0; i < dof; i++) {
+      Val(i * dof + i, p.lhs.diagPtr(Ac)) = d;
+    }
+  }
+  return Val;
+}
+
+// The size of the device memory of the matrices and vectors of a back end.
+size_t device_bytes(const fsils_dev::Backend& be)
+{
+  const fsils_dev::MemoryUse m = be.memory_use();
+  return m.matrices + m.vectors;
+}
+
+//------------------
+// test_bookkeeping
+//------------------
+// What a Solver keeps between solves and when it gives it up: the device
+// copies of the systems it has solved, the callback of the first solve, the
+// reason of a refusal. Every solve is compared with the CPU solver as well.
+//
+void test_bookkeeping(const std::vector<Mesh>& meshes)
+{
+  const std::string where = "[solver bookkeeping, " + args.backend + "] ";
+  std::unique_ptr<fsils_dev::Backend> be = make_backend(false, false);
+  Variant v;
+  v.label = args.backend + ", mgs";
+  v.be = be.get();
+  v.serialOrder = (args.backend == "host");
+  fsils_dev::SolverOptions options;
+  options.orth = fsils_dev::Orthogonalisation::mgs;
+  v.solver.reset(new fsils_dev::Solver(*be, options));
+  fsils_dev::Solver& solver = *v.solver;
+
+  Problem p(meshes[mesh_slabs], 4);
+  make_faces(p, 3, 3, false);
+
+  int setups = 0;
+  long copiesAtSetup = -1;
+  solver.after_setup = [&] {
+    setups++;
+    copiesAtSetup = solver.structure_copies();
+  };
+
+  const auto solve = [&](Problem& q, const int dof, const Case& c, const std::string& name) {
+    couple(q, c.res);
+    scale_faces(q, dof);
+    const Array<double> Val = matrix_values(q, dof, c.gmres ? Family::general : Family::spd, c.seed);
+    const Array<double> R0 = global_vector(q, dof, 40 + c.seed, c.rhsScale);
+    const Outcome cpu = cpu_solve(q, dof, c, Val, R0);
+    const Outcome dev = device_solve(solver, q, dof, c, Val, R0);
+    compare(where + name, cpu, dev, v.exact(), c);
+    return dev;
+  };
+
+  Case tiny = make_case("", true, 1.0e-8, 1.0e-6, 20, 10, res_all, 5, true);
+  tiny.rhsScale = 1.0e-9;
+  Case real = make_case("", true, 1.0e-8, 1.0e-14, 80, 5, res_all, 2, true);
+  const Case cg = make_case("", false, 1.0e-8, 1.0e-14, 300, 0, res_none, 8, true);
+
+  // A solve that ends before it starts.
+  {
+    const fsils_dev::Counters c0 = be->counters();
+    const size_t bytes = device_bytes(*be);
+    const Outcome dev = solve(p, 3, tiny, "the first solve of a solver, right-hand side below absTol");
+    const fsils_dev::Counters c1 = be->counters();
+    check(c1.launches == c0.launches && c1.uploads == c0.uploads && c1.downloads == c0.downloads && c1.syncs == c0.syncs
+        && device_bytes(*be) == bytes && solver.structure_copies() == 0,
+        where + "a GMRES solve that ends at once because its right-hand side is below absTol sends nothing to the device, "
+        "launches nothing and makes no device copy of the system",
+        std::to_string(c1.launches - c0.launches) + " launches, " + std::to_string(c1.uploads - c0.uploads) + " uploads, "
+        + std::to_string(c1.downloads - c0.downloads) + " downloads, " + std::to_string(solver.structure_copies()) + " copies");
+    check(setups == 0, where + "after_setup is not called by a solve that ends before it uses the device");
+    check(dev.callD == std::numeric_limits<double>::epsilon(), where + "ls.callD of a solve that ends at once is epsilon, as in gmres_v");
+  }
+
+  // The first solve that uses the device, and more solves of the same lhs.
+  solve(p, 3, real, "the first solve that uses the device");
+  check(setups == 1 && copiesAtSetup == 1 && !solver.after_setup,
+      where + "after_setup is called once, when the system of the first solve that uses the device is there, and is cleared",
+      std::to_string(setups) + " calls, " + std::to_string(copiesAtSetup) + " copies at the call");
+  check(solver.why_not().empty(), where + "why_not() is empty after a solve that was taken", "'" + solver.why_not() + "'");
+  real.seed = 21;
+  solve(p, 3, real, "a second solve of the same lhs with other values");
+  real.seed = 22;
+  real.res = res_two;
+  solve(p, 3, real, "a third solve of the same lhs with other values and other coupled faces");
+  solve(p, 3, cg, "a CG solve of the same lhs");
+  check(solver.structure_copies() == 1 && setups == 1, where + "four solves of one lhs with 3 unknowns per node send its structure once "
+      "and call after_setup once", std::to_string(solver.structure_copies()) + " copies, " + std::to_string(setups) + " calls");
+  solve(p, 4, real, "a solve of the same lhs with 4 unknowns per node");
+  check(solver.structure_copies() == 2, where + "the same lhs with 4 unknowns per node is a second device copy",
+      std::to_string(solver.structure_copies()) + " copies");
+  {
+    fsils_dev::System& first = solver.system(p.lhs, 3);
+    check(&first == &solver.system(p.lhs, 3) && solver.structure_copies() == 2 && first.matches(p.lhs),
+        where + "Solver::system gives the copy it has while the lhs is what it was");
+  }
+
+  // A Krylov space of dimension 0 is left to the CPU solver.
+  {
+    couple(p, res_all);
+    scale_faces(p, 3);
+    const Array<double> Val = matrix_values(p, 3, Family::general, 23);
+    const Array<double> R0 = global_vector(p, 3, 63);
+    mark_nS(p);
+    FSILS_subLsType ls = make_ls(1.0e-8, 1.0e-14, 5, 0);
+    Array<double> R = R0;
+    const fsils_dev::Counters c0 = be->counters();
+    const bool taken = solver.gmres_v(p.lhs, ls, 3, Val, R);
+    const fsils_dev::Counters c1 = be->counters();
+    check(!taken && solver.why_not() == "GMRES with a Krylov space of dimension 0",
+        where + "gmres_v leaves a Krylov space of dimension 0 to the CPU solver and says so", "'" + solver.why_not() + "'");
+    bool marked = true;
+    for (const double nS : read_nS(p)) {
+      marked = marked && (nS == nS_mark);
+    }
+    check(bit_differences(R.data(), R0.data(), static_cast<size_t>(R.size())) == 0 && ls.itr == 0 && ls.iNorm == 0.0 && ls.dB == 3.0
+        && !ls.success && marked && c1.launches == c0.launches && c1.uploads == c0.uploads && solver.structure_copies() == 2,
+        where + "a solve refused for its Krylov dimension has changed nothing and has sent nothing to the device");
+    real.seed = 24;
+    solve(p, 3, real, "a solve after a refused one");
+    check(solver.why_not().empty(), where + "why_not() is empty again after the next solve that was taken", "'" + solver.why_not() + "'");
+  }
+
+  // A second lhs; invalidate() forgets the copies of one lhs only.
+  {
+    Problem q(meshes[mesh_quadrants], 0);
+    Case plain = real;
+    plain.res = res_none;
+    solve(q, 3, plain, "a solve of a second lhs");
+    check(solver.structure_copies() == 3, where + "a second lhs is a third device copy", std::to_string(solver.structure_copies()) + " copies");
+    fsils_dev::System* const kept = &solver.system(q.lhs, 3);
+    const size_t before = device_bytes(*be);
+    solver.invalidate(p.lhs);
+    check(device_bytes(*be) < before || p.lhs.nnz == 0, where + "Solver::invalidate gives the device memory of the copies of that lhs back",
+        std::to_string(before) + " bytes before, " + std::to_string(device_bytes(*be)) + " after");
+    check(&solver.system(q.lhs, 3) == kept && solver.structure_copies() == 3, where + "Solver::invalidate keeps the copies of other lhs");
+    solve(p, 3, real, "a solve after Solver::invalidate of its lhs");
+    check(solver.structure_copies() == 4, where + "after Solver::invalidate the next solve of that lhs sends its structure again",
+        std::to_string(solver.structure_copies()) + " copies");
+    solver.invalidate(q.lhs);
+  }
+
+  // The lhs made again, in the same object, with a structure of other
+  // sizes: the copy no longer matches and is replaced without being told.
+  // (Every process with nodes has other sizes: the box is one cell taller.)
+  const Mesh taller = make_mesh("slabs of a taller box", 6, 5, 3, [&](const int i, int, int) { return i * std::min(size, 6) / 6; });
+  {
+    fsils_dev::System& old = solver.system(p.lhs, 3);
+    const int oldNo = p.lhs.nNo;
+    const long copies = solver.structure_copies();
+    p.recreate(taller, 4, 0);
+    make_faces(p, 3, 3, false);
+    if (p.lhs.nNo != oldNo) {
+      check(!old.matches(p.lhs), where + "System::matches is false once the lhs was made again with other sizes");
+    }
+    real.seed = 25;
+    solve(p, 3, real, "a solve after the lhs was made again with other sizes, the solver not told");
+    if (p.lhs.nNo != oldNo) {
+      check(solver.structure_copies() == copies + 1, where + "a solve after the lhs was made again with other sizes sends the new structure",
+          std::to_string(solver.structure_copies() - copies) + " new copies");
+    }
+  }
+
+  // The lhs made again with the same sizes and another order of its nodes,
+  // possibly in the same memory: sizes and addresses need not show that,
+  // which is why fsils_lhs_create() tells the solver of FSILS. Here the
+  // test tells its solver.
+  {
+    solver.release();
+    check(device_bytes(*be) == 0, where + "Solver::release gives all device memory of matrices and vectors back",
+        std::to_string(device_bytes(*be)) + " bytes left");
+    solve(p, 3, real, "a solve after Solver::release");
+    const long copies = solver.structure_copies();
+    const size_t before = device_bytes(*be);
+    p.recreate(taller, 4, 1);
+    make_faces(p, 3, 3, false);
+    solver.invalidate(p.lhs);
+    check(device_bytes(*be) == 0, where + "Solver::invalidate of the only lhs of a solver leaves no device memory of matrices and vectors",
+        std::to_string(before) + " bytes before, " + std::to_string(device_bytes(*be)) + " after");
+    real.seed = 26;
+    solve(p, 3, real, "a solve after the lhs was made again with the same sizes and another node order, the solver told by invalidate");
+    check(solver.structure_copies() == copies + 1, where + "after the lhs was made again and Solver::invalidate, the next solve sends the structure",
+        std::to_string(solver.structure_copies() - copies) + " new copies");
+  }
+
+  // gmres_v stops with an error when the residual of a restart is exactly
+  // 0: the matrix is 4 I and the right-hand side has one entry 1, so that
+  // one step solves the system without rounding, and no tolerance stops
+  // the solver. The device solver has to throw the same on every process.
+  {
+    couple(p, res_none);
+    const Array<double> Val = diagonal_values(p, 3, 4.0);
+    Array<double> R0(3, p.lhs.nNo);
+    for (int Ac = 0; Ac < p.lhs.nNo; Ac++) {
+      if (p.gOf[Ac] == 0) {
+        R0(0, Ac) = 1.0;
+      }
+    }
+    std::string cpuText, devText;
+    bool solverError = false;
+    {
+      FSILS_subLsType ls = make_ls(0.0, 0.0, 3, 1);
+      Array<double> R = R0;
+      try {
+        gmres::gmres_v(p.lhs, ls, 3, Val, R);
+      } catch (const std::runtime_error& e) {
+        cpuText = e.what();
+      }
+    }
+    {
+      FSILS_subLsType ls = make_ls(0.0, 0.0, 3, 1);
+      Array<double> R = R0;
+      try {
+        solver.gmres_v(p.lhs, ls, 3, Val, R);
+      } catch (const fsils_dev::SolverError& e) {
+        solverError = true;
+        devText = e.what();
+      } catch (const std::exception& e) {
+        devText = e.what();
+      }
+    }
+    check(cpuText.find("A zero matrix norm has been computed") != std::string::npos,
+        where + "FSILS itself: gmres_v stops with 'A zero matrix norm has been computed' when the residual of a restart is exactly 0", cpuText);
+    check(solverError && devText == cpuText && !devText.empty(),
+        where + "the device solver throws a SolverError with the text of gmres_v when the residual of a restart is exactly 0", devText);
+    real.seed = 27;
+    real.res = res_all;
+    solve(p, 3, real, "a solve after one that ended with a SolverError");
+  }
+
+  // Seconds are measured only when asked for.
+  {
+    bool none = !solver.profile().timed;
+    for (int c = 0; c < fsils_dev::Profile::nClasses; c++) {
+      none = none && (solver.profile().seconds[c] == 0.0);
+    }
+    check(none, where + "a solver that was not asked to measure time has no seconds in its profile");
+
+    fsils_dev::SolverOptions timedOptions;
+    timedOptions.timed = true;
+    fsils_dev::Solver timed(*be, timedOptions);
+    Variant t;
+    t.be = be.get();
+    t.serialOrder = v.serialOrder;
+    t.orth = fsils_dev::Orthogonalisation::cgs2;
+    couple(p, real.res);
+    scale_faces(p, 3);
+    const Array<double> Val = matrix_values(p, 3, Family::general, real.seed);
+    const Array<double> R0 = global_vector(p, 3, 40 + real.seed);
+    const Outcome cpu = cpu_solve(p, 3, real, Val, R0);
+    const Outcome dev = device_solve(timed, p, 3, real, Val, R0);
+    compare(where + "a solve of a solver with the default options, cgs2, that measures time", cpu, dev, t.exact(), real);
+    const fsils_dev::Profile& profile = timed.profile();
+    bool sane = profile.timed;
+    double total = 0.0;
+    for (int c = 0; c < fsils_dev::Profile::nClasses; c++) {
+      sane = sane && (profile.seconds[c] >= 0.0);
+      total += profile.seconds[c];
+    }
+    check(sane && total > 0.0, where + "a solver asked to measure time has seconds in its profile", text_of(total) + " s");
+  }
+
+  // The solver is destroyed before the lhs it has copies of.
+  v.solver.reset();
+  check(device_bytes(*be) == 0, where + "a Solver that is destroyed gives all device memory of matrices and vectors back",
+      std::to_string(device_bytes(*be)) + " bytes left");
+  std::string error;
+  try {
+    be->shutdown();
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  check(error.empty(), where + "the back end shuts down without an error after all solves", error);
+}
+
+//---------
+// Capture
+//---------
+// Sends what this process writes to stdout or stderr into a temporary file
+// until stop(), which returns it. Nothing of the test program itself may be
+// printed meanwhile: a check that fails would not be seen.
+//
+class Capture
+{
+  public:
+    explicit Capture(FILE* stream) : stream_(stream), fd_(fileno(stream))
+    {
+      std::fflush(stream_);
+      file_ = std::tmpfile();
+      if (file_ == nullptr) {
+        return;
+      }
+      saved_ = dup(fd_);
+      if (saved_ < 0 || dup2(fileno(file_), fd_) < 0) {
+        if (saved_ >= 0) {
+          close(saved_);
+          saved_ = -1;
+        }
+        std::fclose(file_);
+        file_ = nullptr;
+      }
+    }
+
+    ~Capture()
+    {
+      stop();
+    }
+
+    Capture(const Capture&) = delete;
+    Capture& operator=(const Capture&) = delete;
+
+    std::string stop()
+    {
+      std::string text;
+      if (file_ == nullptr) {
+        return text;
+      }
+      std::fflush(stream_);
+      dup2(saved_, fd_);
+      close(saved_);
+      saved_ = -1;
+      std::rewind(file_);
+      char part[4096];
+      size_t n = 0;
+      while ((n = std::fread(part, 1, sizeof(part), file_)) > 0) {
+        text.append(part, n);
+      }
+      std::fclose(file_);
+      file_ = nullptr;
+      return text;
+    }
+
+  private:
+    FILE* stream_;
+    int fd_;
+    int saved_ = -1;
+    FILE* file_ = nullptr;
+};
+
+struct Text
+{
+  std::string out, err;
+};
+
+// What fn() writes to stdout and stderr of this process.
+template <class F>
+Text captured(const F& fn)
+{
+  Text text;
+  Capture out(stdout), err(stderr);
+  fn();
+  text.err = err.stop();
+  text.out = out.stop();
+  return text;
+}
+
+// Number of lines of 'text' that contain 'part'.
+int count_lines(const std::string& text, const std::string& part)
+{
+  int count = 0;
+  size_t begin = 0;
+  while (begin < text.size()) {
+    size_t end = text.find('\n', begin);
+    if (end == std::string::npos) {
+      end = text.size();
+    }
+    if (text.substr(begin, end - begin).find(part) != std::string::npos) {
+      count++;
+    }
+    begin = end + 1;
+  }
+  return count;
+}
+
+// The text in one line, for the detail of a check.
+std::string one_line(std::string text)
+{
+  std::replace(text.begin(), text.end(), '\n', '|');
+  return text;
+}
+
+//----------
+// switches
+//----------
+// The environment switches of the device solver.
+//
+const char* const switch_names[] = {"SV_FSILS_DEVICE", "SV_FSILS_DEVICE_ORTH", "SV_FSILS_DEVICE_REDUCE", "SV_FSILS_DEVICE_SYNC",
+    "SV_FSILS_DEVICE_ID", "SV_FSILS_DEVICE_PROFILE"};
+
+// All switches unset, then those given as "NAME=value" set.
+void set_switches(const std::vector<std::string>& assignments)
+{
+  for (const char* name : switch_names) {
+    unsetenv(name);
+  }
+  for (const std::string& a : assignments) {
+    const size_t eq = a.find('=');
+    setenv(a.substr(0, eq).c_str(), a.substr(eq + 1).c_str(), 1);
+  }
+}
+
+std::string join(const std::vector<std::string>& assignments)
+{
+  std::string text;
+  for (const std::string& a : assignments) {
+    text += (text.empty() ? "" : " ") + a;
+  }
+  return text.empty() ? "no switch set" : text;
+}
+
+// The switches as the test program found them; put back at the end.
+class SavedSwitches
+{
+  public:
+    SavedSwitches()
+    {
+      for (const char* name : switch_names) {
+        const char* value = std::getenv(name);
+        if (value != nullptr) {
+          saved_.push_back(std::string(name) + "=" + value);
+        }
+      }
+    }
+
+    ~SavedSwitches()
+    {
+      set_switches(saved_);
+    }
+
+  private:
+    std::vector<std::string> saved_;
+};
+
+//---------
+// Request
+//---------
+// One call of fsils_solve.
+//
+struct Request
+{
+  LinearSolverType type = LinearSolverType::LS_TYPE_GMRES;
+  int dof = 3;
+  Case c;                   // limits, faces and seed; the matrix is symmetric for CG
+  bool unitSystem = false;  // the matrix 4 I and a right-hand side with one entry 1
+};
+
+Request make_request(const std::string& name, const LinearSolverType type, const int dof, const int mItr, const int sD,
+    const Resistances& res, const std::uint64_t seed)
+{
+  Request q;
+  q.type = type;
+  q.dof = dof;
+  q.c = make_case(name, type != LinearSolverType::LS_TYPE_CG, 1.0e-8, 1.0e-14, mItr, sD, res, seed, true);
+  return q;
+}
+
+// What the caller of fsils_solve passes: values in its own numbering.
+void request_data(const Problem& p, const Request& q, Array<double>& Val, Array<double>& Ri)
+{
+  Ri.resize(q.dof, p.part.nNo());
+  if (q.unitSystem) {
+    Val = diagonal_values(p, q.dof, 4.0);
+    for (int a = 0; a < p.part.nNo(); a++) {
+      if (p.part.gnode[a] == 0) {
+        Ri(0, a) = 1.0;
+      }
+    }
+    return;
+  }
+  Val = matrix_values(p, q.dof, q.c.gmres ? Family::general : Family::spd, q.c.seed);
+  for (int a = 0; a < p.part.nNo(); a++) {
+    for (int i = 0; i < q.dof; i++) {
+      Ri(i, a) = q.c.rhsScale * dyadic(key(60 + q.c.seed, static_cast<std::uint64_t>(p.part.gnode[a]), static_cast<std::uint64_t>(i)));
+    }
+  }
+}
+
+//------------------
+// call_fsils_solve
+//------------------
+// fsils_solve as a solver calls it, with the diagonal preconditioner. The
+// device solver takes the solve or not, as its switches say.
+//
+Outcome call_fsils_solve(Problem& p, const Request& q)
+{
+  Outcome out;
+  FSILS_lsType ls;
+  fsils_ls_create(ls, q.type, q.c.relTol, q.c.absTol, q.c.mItr, q.c.sD);
+
+  // fsils_ls_create reads a limit of 0 as 'not given', and leaves what the
+  // solvers write unset.
+  ls.RI.mItr = q.c.mItr;
+  ls.RI.sD = q.c.sD;
+  ls.RI.itr = 0;
+  ls.RI.success = false;
+  ls.RI.iNorm = 0.0;
+  ls.RI.fNorm = 0.0;
+  ls.RI.dB = 3.0;
+  ls.RI.callD = 0.0;
+
+  Array<double> Val, Ri;
+  request_data(p, q, Val, Ri);
+  Vector<int> incL(p.lhs.nFaces);
+  Vector<double> res(p.lhs.nFaces);
+  for (int faIn = 0; faIn < p.lhs.nFaces; faIn++) {
+    incL(faIn) = 1;
+    res(faIn) = q.c.res[faIn];
+  }
+  mark_nS(p);
+  try {
+    fsils_solve(p.lhs, ls, q.dof, Ri, Val, consts::PreconditionerType::PREC_FSILS, incL, res);
+  } catch (const fsils_dev::SolverError& e) {
+    out.error = e.what();
+    out.solverError = true;
+  } catch (const std::runtime_error& e) {
+    out.error = e.what();
+  }
+  out.take(ls.RI, Ri, p);
+  return out;
+}
+
+//-----------------
+// reference_solve
+//-----------------
+// What fsils_solve does for GMRES and CG with 3 or 4 unknowns per node,
+// written out with the CPU solver called directly: the result fsils_solve
+// has to give whether or not the device layer is there.
+//
+Outcome reference_solve(Problem& p, const Request& q)
+{
+  Outcome out;
+  Array<double> Val, Ri;
+  request_data(p, q, Val, Ri);
+  couple(p, q.c.res);
+
+  const int nNo = p.lhs.nNo;
+  Array<double> R(q.dof, nNo), Wc(q.dof, nNo);
+  for (int a = 0; a < nNo; a++) {
+    for (int i = 0; i < q.dof; i++) {
+      R(i, p.lhs.map(a)) = Ri(i, a);
+    }
+  }
+  precond::precond_diag(p.lhs, p.lhs.rowPtr, p.lhs.colPtr, p.lhs.diagPtr, q.dof, Val, R, Wc);
+
+  FSILS_subLsType ls = make_ls(q.c.relTol, q.c.absTol, q.c.mItr, q.c.sD);
+  mark_nS(p);
+  try {
+    if (q.type == LinearSolverType::LS_TYPE_GMRES) {
+      gmres::gmres_v(p.lhs, ls, q.dof, Val, R);
+    } else {
+      cgrad::cgrad_v(p.lhs, ls, q.dof, Val, R);
+    }
+  } catch (const std::runtime_error& e) {
+    out.error = e.what();
+  }
+  for (int a = 0; a < nNo; a++) {
+    for (int i = 0; i < q.dof; i++) {
+      Ri(i, a) = Wc(i, p.lhs.map(a)) * R(i, p.lhs.map(a));
+    }
+  }
+  out.take(ls, Ri, p);
+  return out;
+}
+
+// The calls and seconds of one line of the profile that finalize() prints;
+// false if the line is not there.
+bool profile_line(const std::string& text, const std::string& name, long& calls, double& own, double& most)
+{
+  const std::string start = "[fsils_dev]   " + name + " ";
+  const size_t at = text.find(start);
+  if (at == std::string::npos) {
+    return false;
+  }
+  return std::sscanf(text.c_str() + at + start.size(), "%ld calls %lf s [%lf s]", &calls, &own, &most) == 3;
+}
+
+//---------------
+// test_dispatch
+//---------------
+// The way FSILS reaches the device solver: fsils_solve with the environment
+// switches, and fsils_lhs_create/fsils_lhs_free with their calls of
+// invalidate. finalize() ends every group of solves, so that the next group
+// reads the switches again; what the device solver prints is taken from
+// stdout and stderr of every process.
+//
+void test_dispatch(const std::vector<Mesh>& meshes)
+{
+  const std::string device = args.backend;
+  const bool host = (device == "host");
+  const bool exactMgs = host && !fsils_fused;
+  const std::string on = "SV_FSILS_DEVICE=" + device;
+  const std::vector<std::string> good = {on, "SV_FSILS_DEVICE_ORTH=mgs"};
+  const std::string who = "[fsils_dev] rank " + std::to_string(rank) + " of " + std::to_string(size);
+
+  const SavedSwitches saved;
+  fsils_dev::finalize();
+
+  // Can the output of this process be read back?
+  const Text probe = captured([] {
+    std::printf("probe\n");
+    std::fprintf(stderr, "probe\n");
+  });
+  const bool reads = (probe.out == "probe\n" && probe.err == "probe\n");
+  if (!reads) {
+    not_run("[switches] the lines the device solver prints", "stdout and stderr of this process cannot be sent to a temporary file");
+  }
+
+  Problem p(meshes[mesh_quadrants], 4);
+  make_faces(p, 3, 3, false);
+
+  const Request gmres3 = make_request("GMRES, 3 unknowns per node, three coupled faces", LinearSolverType::LS_TYPE_GMRES, 3, 100, 10, res_all, 31);
+  const Request gmres4 = make_request("GMRES, 4 unknowns per node, two coupled faces", LinearSolverType::LS_TYPE_GMRES, 4, 5, 50, res_two, 32);
+  const Request cg3 = make_request("CG, 3 unknowns per node", LinearSolverType::LS_TYPE_CG, 3, 300, 0, res_none, 33);
+  const Request cg4 = make_request("CG, 4 unknowns per node", LinearSolverType::LS_TYPE_CG, 4, 300, 0, res_all, 34);
+  const Request again3 = make_request("GMRES, 3 unknowns per node, other values, no face coupled", LinearSolverType::LS_TYPE_GMRES, 3, 100, 10, res_none, 35);
+  const Request bicgs3 = make_request("BICGS, 3 unknowns per node", LinearSolverType::LS_TYPE_BICGS, 3, 100, 0, res_none, 36);
+  const Request gmres2 = make_request("GMRES, 2 unknowns per node", LinearSolverType::LS_TYPE_GMRES, 2, 100, 10, res_none, 37);
+  const Request gmres1 = make_request("GMRES, 1 unknown per node", LinearSolverType::LS_TYPE_GMRES, 1, 100, 10, res_none, 38);
+  const Request cg1 = make_request("CG, 1 unknown per node", LinearSolverType::LS_TYPE_CG, 1, 300, 0, res_none, 39);
+  Request krylov0 = make_request("GMRES with a Krylov space of dimension 0", LinearSolverType::LS_TYPE_GMRES, 3, 3, 0, res_all, 40);
+  krylov0.c.success = false;
+  Request unit = make_request("GMRES whose restart finds a residual of exactly 0", LinearSolverType::LS_TYPE_GMRES, 3, 3, 1, res_none, 41);
+  unit.unitSystem = true;
+  unit.c.relTol = 0.0;
+  unit.c.absTol = 0.0;
+
+  // The solves the device takes, and those it leaves to the CPU solver,
+  // each with the words finalize() and process 0 use for it.
+  const std::vector<Request> taken = {gmres3, gmres4, cg3, cg4, again3};
+  const std::vector<Request> left = {bicgs3, bicgs3, gmres2, gmres1, cg1, krylov0};
+  const std::vector<std::string> reasons = {"the BICGS solver", "GMRES with 2 unknown(s) per node", "GMRES with 1 unknown(s) per node",
+      "CG with 1 unknown(s) per node", "GMRES with a Krylov space of dimension 0", "the NS solver", "CG with 2 unknown(s) per node"};
+
+  // The references: by hand for what the device takes, and FSILS with the
+  // device solver switched off for the rest.
+  std::vector<Outcome> takenRef, leftRef;
+  for (const Request& q : taken) {
+    takenRef.push_back(reference_solve(p, q));
+  }
+
+  // 1. No switch set: FSILS as without the device layer, and no output.
+  {
+    set_switches({});
+    std::vector<Outcome> got;
+    const Text text = captured([&] {
+      for (const Request& q : taken) {
+        got.push_back(call_fsils_solve(p, q));
+      }
+      for (const Request& q : left) {
+        leftRef.push_back(call_fsils_solve(p, q));
+      }
+      fsils_dev::finalize();
+    });
+    for (size_t k = 0; k < taken.size(); k++) {
+      compare("[switches: none set] " + taken[k].c.name + ": fsils_solve against its steps written out with the CPU solver", takenRef[k], got[k], true, taken[k].c);
+    }
+    for (size_t k = 0; k < left.size(); k++) {
+      check(leftRef[k].error.empty() && leftRef[k].success == left[k].c.success, "[switches: none set] " + left[k].c.name
+          + ": FSILS itself solves the case as intended", leftRef[k].error + " " + leftRef[k].summary());
+    }
+    if (reads) {
+      check(text.out.empty() && text.err.empty(), "[switches: none set] fsils_solve and finalize print nothing", one_line(text.out + text.err));
+    }
+  }
+
+  // 2. SV_FSILS_DEVICE=off: the other switches are not even looked at.
+  {
+    const std::vector<std::string> off = {"SV_FSILS_DEVICE=off", "SV_FSILS_DEVICE_ORTH=bogus", "SV_FSILS_DEVICE_REDUCE=bogus",
+        "SV_FSILS_DEVICE_SYNC=bogus", "SV_FSILS_DEVICE_ID=bogus", "SV_FSILS_DEVICE_PROFILE=bogus"};
+    set_switches(off);
+    std::vector<Outcome> got;
+    const Text text = captured([&] {
+      for (const Request& q : taken) {
+        got.push_back(call_fsils_solve(p, q));
+      }
+      fsils_dev::finalize();
+    });
+    for (size_t k = 0; k < taken.size(); k++) {
+      compare("[switches: " + join(off) + "] " + taken[k].c.name + ": fsils_solve against its steps written out with the CPU solver",
+          takenRef[k], got[k], true, taken[k].c);
+    }
+    if (reads) {
+      check(text.out.empty() && text.err.empty(), "[switches: " + join(off) + "] fsils_solve and finalize print nothing", one_line(text.out + text.err));
+    }
+  }
+
+  // 3. The device with mgs: the bits of the CPU solver for what the device
+  // takes; the rest is left to the CPU solver, said once per reason by
+  // process 0 and counted by finalize().
+  {
+    set_switches(good);
+    const std::string name = "[switches: " + join(good) + "] ";
+    std::vector<Outcome> gotTaken, gotLeft;
+    std::vector<bool> untouched;
+    long nLeft = 0;
+
+    // fsils_dev::solve called as fsils_solve calls it, for a solve it does
+    // not take: false, and nothing changed.
+    const auto direct = [&](const int type, const int dof) {
+      FSILS_lsType ls;
+      fsils_ls_create(ls, LinearSolverType::LS_TYPE_GMRES, 1.0e-8, 1.0e-14, 50, 10);
+      ls.LS_type = static_cast<LinearSolverType>(type);
+      ls.RI.itr = -5;
+      ls.RI.fNorm = -5.0;
+      const Array<double> Val = matrix_values(p, dof, Family::general, 42);
+      const Array<double> R0 = global_vector(p, dof, 82);
+      Array<double> R = R0;
+      mark_nS(p);
+      const bool on_device = fsils_dev::solve(p.lhs, ls, dof, Val, R);
+      bool same = !on_device && ls.RI.itr == -5 && ls.RI.fNorm == -5.0
+          && bit_differences(R.data(), R0.data(), static_cast<size_t>(R.size())) == 0;
+      for (const double nS : read_nS(p)) {
+        same = same && (nS == nS_mark);
+      }
+      untouched.push_back(same);
+    };
+
+    const Text text = captured([&] {
+      for (const Request& q : taken) {
+        gotTaken.push_back(call_fsils_solve(p, q));
+      }
+      for (const Request& q : left) {
+        gotLeft.push_back(call_fsils_solve(p, q));
+        nLeft++;
+      }
+      direct(static_cast<int>(LinearSolverType::LS_TYPE_NS), 4);
+      direct(static_cast<int>(LinearSolverType::LS_TYPE_NS), 3);
+      direct(static_cast<int>(LinearSolverType::LS_TYPE_BICGS), 4);
+      direct(static_cast<int>(LinearSolverType::LS_TYPE_GMRES), 2);
+      direct(static_cast<int>(LinearSolverType::LS_TYPE_CG), 2);
+      nLeft += 5;
+      // A solver type FSILS does not have: fsils_solve reports it, the
+      // device solver neither takes nor counts it.
+      direct(-1, 3);
+      fsils_dev::finalize();
+    });
+
+    for (size_t k = 0; k < taken.size(); k++) {
+      compare(name + taken[k].c.name + ": fsils_solve on the device against the CPU solver", takenRef[k], gotTaken[k], exactMgs, taken[k].c);
+    }
+    for (size_t k = 0; k < left.size(); k++) {
+      compare(name + left[k].c.name + ": fsils_solve, left to the CPU solver, against FSILS with the device switched off",
+          leftRef[k], gotLeft[k], true, left[k].c);
+    }
+    const char* const directName[] = {"the NS solver with 4 unknowns per node", "the NS solver with 3 unknowns per node",
+        "the BICGS solver with 4 unknowns per node", "GMRES with 2 unknowns per node", "CG with 2 unknowns per node",
+        "a solver type FSILS does not have"};
+    for (size_t k = 0; k < untouched.size(); k++) {
+      check(untouched[k], name + "fsils_dev::solve for " + directName[k] + " returns false and has changed neither the right-hand side nor ls nor face.nS");
+    }
+
+    if (reads) {
+      const std::string all = one_line(text.out);
+      if (rank == 0) {
+        const std::string first = "[fsils_dev] GMRES and CG of FSILS run on a device. Process 0 of " + std::to_string(size) + ": ";
+        check(count_lines(text.out, first) == 1 && count_lines(text.out, "; orthogonalisation mgs") == 1
+            && count_lines(text.out, "run on a device") == 1, name + "process 0 says once, at the first solve, that the solvers run on a device, "
+            "with the number of processes and the orthogonalisation", all);
+        if (host) {
+          check(count_lines(text.out, "host back end (a CPU standing in for a device), reductions in the order of FSILS; device memory in use:") == 2,
+              name + "the first line and the summary of process 0 name the host back end and the order of FSILS", all);
+        }
+        for (const std::string& reason : reasons) {
+          check(count_lines(text.out, "[fsils_dev] not on the device: " + reason + ". Such solves use the CPU solver of FSILS (said once).") == 1,
+              name + "process 0 says once that solves stay on the CPU for the reason '" + reason + "'", all);
+        }
+        const std::string summary = "[fsils_dev] 5 solve(s) on the device (3 GMRES, 2 CG), " + std::to_string(nLeft)
+            + " left to the CPU solver; the structure of a matrix was sent 2 time(s). ";
+        check(count_lines(text.out, summary) == 1, name + "finalize: process 0 prints '" + summary + "'", all);
+        check(count_lines(text.out, "[fsils_dev]") == 2 + static_cast<int>(reasons.size()) && count_lines(text.out, "") == 2 + static_cast<int>(reasons.size()),
+            name + "process 0 prints these lines and no others (no profile was asked for)", all);
+      } else {
+        check(text.out.empty(), name + "a process other than 0 prints nothing", all);
+      }
+      check(text.err.empty(), name + "nothing is written to stderr", one_line(text.err));
+    }
+
+    const Text more = captured([&] {
+      fsils_dev::finalize();
+      fsils_dev::finalize();
+    });
+    if (reads) {
+      check(more.out.empty() && more.err.empty(), name + "finalize called again, twice, prints nothing", one_line(more.out + more.err));
+    }
+  }
+
+  // Solves under switches, finalize() included; what was printed is returned.
+  const auto run = [&](Problem& q, const std::vector<std::string>& switches, const std::vector<Request>& requests,
+      std::vector<Outcome>& got) {
+    set_switches(switches);
+    return captured([&] {
+      for (const Request& request : requests) {
+        got.push_back(call_fsils_solve(q, request));
+      }
+      fsils_dev::finalize();
+    });
+  };
+
+  // 4. The device with its defaults: cgs2. CG has no orthogonalisation: on
+  // the host, in the order of FSILS, it has the bits of the CPU solver
+  // whatever the orthogonalisation of GMRES is.
+  {
+    const std::vector<std::string> switches = {on};
+    const std::string name = "[switches: " + join(switches) + "] ";
+    std::vector<Outcome> got;
+    const Text text = run(p, switches, {gmres3, cg3}, got);
+    compare(name + gmres3.c.name + ": fsils_solve on the device against the CPU solver", takenRef[0], got[0], false, gmres3.c);
+    compare(name + cg3.c.name + ": fsils_solve on the device against the CPU solver", takenRef[2], got[1], exactMgs, cg3.c);
+    if (reads && rank == 0) {
+      check(count_lines(text.out, "; orthogonalisation cgs2") == 1, name + "process 0 names cgs2, the default orthogonalisation", one_line(text.out));
+      if (host) {
+        check(count_lines(text.out, "reductions in the order of FSILS; device memory in use:") == 2,
+            name + "the host back end adds up in the order of FSILS by default", one_line(text.out));
+      }
+      check(count_lines(text.out, "profile of process 0") == 0, name + "no profile is printed unless asked for", one_line(text.out));
+    }
+  }
+
+  // 5. The order of a GPU, waiting after every launch, and the profile.
+  {
+    const std::vector<std::string> switches = {on, "SV_FSILS_DEVICE_ORTH=mgs", "SV_FSILS_DEVICE_REDUCE=grid", "SV_FSILS_DEVICE_SYNC=1",
+        "SV_FSILS_DEVICE_PROFILE=1"};
+    const std::string name = "[switches: " + join(switches) + "] ";
+    std::vector<Outcome> got;
+    const Text text = run(p, switches, {gmres3, gmres4, cg3}, got);
+    compare(name + gmres3.c.name + ": fsils_solve on the device against the CPU solver", takenRef[0], got[0], false, gmres3.c);
+    compare(name + gmres4.c.name + ": fsils_solve on the device against the CPU solver", takenRef[1], got[1], false, gmres4.c);
+    compare(name + cg3.c.name + ": fsils_solve on the device against the CPU solver", takenRef[2], got[2], false, cg3.c);
+    if (reads && rank == 0) {
+      const std::string all = one_line(text.out);
+      if (host) {
+        check(count_lines(text.out, "reductions in the order of a CUDA grid; device memory in use:") == 2,
+            name + "the host back end says that it adds up in the order of a CUDA grid", all);
+      }
+      check(count_lines(text.out, "[fsils_dev] profile of process 0, the device waiting after every launch (seconds: process 0 [largest of any process])") == 1
+          && count_lines(text.out, "") == 9, name + "finalize: process 0 prints the summary, the head of the profile and its six lines", all);
+
+      // Every step of GMRES and of CG is one product; a CG that converged
+      // made ls.itr of them.
+      const long products = got[0].itr + got[1].itr + got[2].itr;
+      const char* const kinds[6] = {"products", "halo exchanges", "coupled faces", "dot products and norms", "vector updates",
+          "transfers of matrices, faces and vectors"};
+      const long expected[6] = {products, has_exchanges(p.lhs) ? products : 0, got[0].itr + got[1].itr, -1, -1, 4 + 4 + 3};
+      for (int k = 0; k < 6; k++) {
+        long calls = -1;
+        double own = -1.0, most = -1.0;
+        const bool found = profile_line(text.out, kinds[k], calls, own, most);
+        check(found && (expected[k] < 0 ? calls > 0 : calls == expected[k]) && own >= 0.0 && most >= own - 0.0011,
+            name + "finalize: the profile line '" + kinds[k] + "' has the calls of the solves ("
+            + (expected[k] < 0 ? "some" : std::to_string(expected[k])) + "), seconds, and a largest value not below that of process 0", all);
+      }
+    }
+    if (reads) {
+      check(text.err.empty() && (rank == 0 || text.out.empty()), name + "only process 0 prints, and nothing goes to stderr", one_line(text.out + text.err));
+    }
+  }
+
+  // 6. Every switch with the value that is its default, on all processes
+  // and then on the odd ones only: the same settings, no error.
+  for (const bool all : {true, false}) {
+    std::vector<std::string> switches = {on};
+    if (all || rank % 2 == 1) {
+      switches = {on, "SV_FSILS_DEVICE_ORTH=cgs2", std::string("SV_FSILS_DEVICE_REDUCE=") + (host ? "serial" : "grid"),
+          "SV_FSILS_DEVICE_SYNC=0", "SV_FSILS_DEVICE_PROFILE=0"};
+    }
+    const std::string name = std::string("[switches: every switch set to its default value, on ") + (all ? "all processes" : "the odd processes only")
+        + "; here: " + join(switches) + "] ";
+    std::vector<Outcome> got;
+    const Text text = run(p, switches, {gmres3, cg3}, got);
+    compare(name + gmres3.c.name + ": fsils_solve on the device against the CPU solver", takenRef[0], got[0], false, gmres3.c);
+    compare(name + cg3.c.name + ": fsils_solve on the device against the CPU solver", takenRef[2], got[1], exactMgs, cg3.c);
+    if (reads && rank == 0) {
+      check(count_lines(text.out, "; orthogonalisation cgs2") == 1 && count_lines(text.out, "profile of process 0") == 0,
+          name + "process 0 names cgs2 and prints no profile", one_line(text.out));
+    }
+  }
+
+  // fsils_solve under 'switches' has to end, on this process, with an
+  // error that names the process and has every part of 'parts'; its text
+  // has to be on stderr. The next solve, with good switches, has to work:
+  // without finalize() where the switches themselves were refused.
+  const auto expect_error = [&](const std::vector<std::string>& switches, const std::string& parts, const std::string& what,
+      const bool finalizeFirst) {
+    const std::string name = "[switches: " + what + "; here: " + join(switches) + "] ";
+    set_switches(switches);
+    Outcome failed;
+    const Text text = captured([&] { failed = call_fsils_solve(p, gmres3); });
+    check_throws([&] {
+      if (!failed.error.empty()) {
+        throw std::runtime_error(failed.error);
+      }
+    }, who + "|" + parts, name + "fsils_solve ends with an error that names this process and the reason");
+    if (reads) {
+      check(!failed.error.empty() && text.err == failed.error + "\n" && text.out.empty(),
+          name + "the text of the error, and nothing else, is written to stderr of this process", one_line(text.err + text.out));
+    }
+    if (finalizeFirst) {
+      fsils_dev::finalize();
+    }
+    std::vector<Outcome> got;
+    run(p, good, {gmres3}, got);
+    compare(name + "the next solve, with " + join(good) + ", against the CPU solver", takenRef[0], got[0], exactMgs, gmres3.c);
+  };
+
+  // 7. Values that are not understood or cannot be honoured.
+  expect_error({"SV_FSILS_DEVICE=gpu"}, "SV_FSILS_DEVICE=gpu is not understood: use off, host or cuda", "a device that does not exist", false);
+  expect_error({"SV_FSILS_DEVICE=HOST"}, "SV_FSILS_DEVICE=HOST is not understood: use off, host or cuda", "a device in capitals", false);
+  expect_error({on, "SV_FSILS_DEVICE_ORTH=cgs"}, "SV_FSILS_DEVICE_ORTH=cgs is not understood: use cgs2 or mgs", "an orthogonalisation that does not exist", false);
+  expect_error({on, "SV_FSILS_DEVICE_REDUCE=tree"}, "SV_FSILS_DEVICE_REDUCE=tree is not understood: use serial or grid", "an order of adding up that does not exist", false);
+  expect_error({on, "SV_FSILS_DEVICE_SYNC=yes"}, "SV_FSILS_DEVICE_SYNC=yes is not understood: use 1 or 0", "SYNC that is neither 1 nor 0", false);
+  expect_error({on, "SV_FSILS_DEVICE_PROFILE=2"}, "SV_FSILS_DEVICE_PROFILE=2 is not understood: use 1 or 0", "PROFILE that is neither 1 nor 0", false);
+  expect_error({"SV_FSILS_DEVICE=host", "SV_FSILS_DEVICE_ID=0"}, "SV_FSILS_DEVICE_ID=0 cannot be honoured by the host back end, which has no devices",
+      "a device number for the host back end", false);
+  expect_error({"SV_FSILS_DEVICE=cuda", "SV_FSILS_DEVICE_REDUCE=serial"}, "SV_FSILS_DEVICE_REDUCE=serial cannot be honoured by the CUDA back end",
+      "the serial order of FSILS on a GPU", false);
+  for (const char* id : {"x", "-1", "1.5", "3 ", "99999999999"}) {
+    expect_error({"SV_FSILS_DEVICE=cuda", std::string("SV_FSILS_DEVICE_ID=") + id}, std::string("SV_FSILS_DEVICE_ID=") + id
+        + " is not understood: use the number of a CUDA device, 0 or larger", "a device number that is not a number of a device", false);
+  }
+
+  // 'cuda' in a program built without the CUDA back end. Whether this is
+  // such a program is asked of make_cuda_backend() itself.
+  {
+    std::string built;
+    try {
+      const std::unique_ptr<fsils_dev::Backend> probed(fsils_dev::make_cuda_backend(fsils_dev::Options()));
+    } catch (const std::exception& e) {
+      built = e.what();
+    }
+    if (built.find("built without the CUDA back end") != std::string::npos) {
+      expect_error({"SV_FSILS_DEVICE=cuda"}, "[fsils_dev cuda] this program was built without the CUDA back end: configure with -DSV_USE_CUDA=ON",
+          "cuda in a program built without the CUDA back end", true);
+      expect_error({"SV_FSILS_DEVICE=cuda", "SV_FSILS_DEVICE_ID=0", "SV_FSILS_DEVICE_REDUCE=grid"},
+          "[fsils_dev cuda] this program was built without the CUDA back end", "cuda with a device number and the order of a GPU, both accepted, "
+          "in a program built without the CUDA back end", true);
+    } else if (rank == 0) {
+      not_run("[switches] cuda in a program built without the CUDA back end", "this program has the CUDA back end");
+    }
+  }
+
+  // 8. Switches that are not the same on every process: every process has
+  // to end with an error that names the switch, none may wait for another.
+  if (size > 1) {
+    const int last = size - 1;
+    const auto differ = [&](const std::string& variable, const std::vector<std::string>& mine, const std::string& here) {
+      expect_error(mine, variable + " is not the same on every process (here: '" + here + "')|hand them to all of them (Open MPI: mpirun -x "
+          + variable + ")", variable + " differs between the processes", false);
+    };
+    if (rank == 0) {
+      differ("SV_FSILS_DEVICE", {on}, device);
+    } else {
+      differ("SV_FSILS_DEVICE", {}, "");
+    }
+    if (rank == last) {
+      differ("SV_FSILS_DEVICE", {"SV_FSILS_DEVICE=off"}, "off");
+    } else {
+      differ("SV_FSILS_DEVICE", {on}, device);
+    }
+    if (rank % 2 == 0) {
+      differ("SV_FSILS_DEVICE_ORTH", {on, "SV_FSILS_DEVICE_ORTH=mgs"}, "mgs");
+    } else {
+      differ("SV_FSILS_DEVICE_ORTH", {on}, "");
+    }
+    if (host) {
+      if (rank == 0) {
+        differ("SV_FSILS_DEVICE_REDUCE", {on, "SV_FSILS_DEVICE_REDUCE=grid"}, "grid");
+      } else {
+        differ("SV_FSILS_DEVICE_REDUCE", {on, "SV_FSILS_DEVICE_REDUCE=serial"}, "serial");
+      }
+    }
+    if (rank == last) {
+      differ("SV_FSILS_DEVICE_SYNC", {on, "SV_FSILS_DEVICE_SYNC=1"}, "1");
+    } else {
+      differ("SV_FSILS_DEVICE_SYNC", {on, "SV_FSILS_DEVICE_SYNC=0"}, "0");
+    }
+    if (rank == 0) {
+      differ("SV_FSILS_DEVICE_PROFILE", {on, "SV_FSILS_DEVICE_PROFILE=1"}, "1");
+    } else {
+      differ("SV_FSILS_DEVICE_PROFILE", {on}, "");
+    }
+
+    // A value only one process cannot read: that process says what is
+    // wrong, the others that another process stopped.
+    if (rank == last) {
+      expect_error({on, "SV_FSILS_DEVICE_ORTH=bogus"}, "SV_FSILS_DEVICE_ORTH=bogus is not understood: use cgs2 or mgs",
+          "a value the last process alone has and cannot read", false);
+      expect_error({"SV_FSILS_DEVICE=bogus"}, "SV_FSILS_DEVICE=bogus is not understood: use off, host or cuda",
+          "a device the last process alone asks for and that does not exist, the others asking for none", false);
+    } else {
+      expect_error({on}, "another process could not read its SV_FSILS_DEVICE switches (see its message)",
+          "a value the last process alone has and cannot read", false);
+      expect_error({}, "another process could not read its SV_FSILS_DEVICE switches (see its message)",
+          "a device the last process alone asks for and that does not exist, the others asking for none", false);
+    }
+  } else {
+    not_run("[switches] switches that differ between the processes", "there is one process");
+  }
+
+  // 9. Coupled faces the device does not take, through fsils_solve: the
+  // CPU solver runs, process 0 says why once per reason, finalize counts.
+  {
+    const std::string name = "[switches: " + join(good) + "] ";
+    const Request shared3 = make_request("GMRES, 3 unknowns per node, two coupled faces with a common node on one process",
+        LinearSolverType::LS_TYPE_GMRES, 3, 100, 10, res_all, 43);
+    const Request shared4 = make_request("GMRES, 4 unknowns per node, two coupled faces with a common node on one process",
+        LinearSolverType::LS_TYPE_GMRES, 4, 100, 10, res_all, 44);
+    const Request mixed4 = make_request("GMRES, 4 unknowns per node, coupled faces of 3 and of 4 components",
+        LinearSolverType::LS_TYPE_GMRES, 4, 100, 10, res_all, 45);
+    const Request mixed3 = make_request("GMRES, 3 unknowns per node, coupled faces of 3 and of 4 components",
+        LinearSolverType::LS_TYPE_GMRES, 3, 100, 10, res_all, 46);
+    std::vector<Outcome> ref, got;
+    make_faces(p, 3, 3, true);
+    ref.push_back(reference_solve(p, shared3));
+    ref.push_back(reference_solve(p, shared4));
+    ref.push_back(reference_solve(p, shared3));
+    make_faces(p, 3, 4, false);
+    ref.push_back(reference_solve(p, mixed4));
+    ref.push_back(reference_solve(p, mixed3));
+
+    make_faces(p, 3, 3, true);
+    set_switches(good);
+    const Text text = captured([&] {
+      got.push_back(call_fsils_solve(p, shared3));
+      got.push_back(call_fsils_solve(p, shared4));
+      got.push_back(call_fsils_solve(p, shared3));
+      make_faces(p, 3, 4, false);
+      got.push_back(call_fsils_solve(p, mixed4));
+      got.push_back(call_fsils_solve(p, mixed3));
+      fsils_dev::finalize();
+    });
+    make_faces(p, 3, 3, false);
+
+    const Request* const asked[5] = {&shared3, &shared4, &shared3, &mixed4, &mixed3};
+    for (int k = 0; k < 4; k++) {
+      compare(name + asked[k]->c.name + ": fsils_solve, left to the CPU solver, against the CPU solver", ref[k], got[k], true, asked[k]->c);
+    }
+    compare(name + mixed3.c.name + " (3 of each count): fsils_solve on the device against the CPU solver", ref[4], got[4], exactMgs, mixed3.c);
+    if (reads && rank == 0) {
+      const std::string all = one_line(text.out);
+      check(count_lines(text.out, "[fsils_dev] not on the device: a node that belongs to two coupled faces (or twice to one). "
+          "Such solves use the CPU solver of FSILS (said once).") == 1, name + "process 0 says once that a node of two coupled faces keeps solves on the CPU", all);
+      check(count_lines(text.out, "[fsils_dev] not on the device: coupled faces with different numbers of components. "
+          "Such solves use the CPU solver of FSILS (said once).") == 1, name + "process 0 says once that coupled faces of different sizes keep solves on the CPU", all);
+      check(count_lines(text.out, "[fsils_dev] 1 solve(s) on the device (1 GMRES, 0 CG), 4 left to the CPU solver; the structure of a matrix was sent 1 time(s). ") == 1
+          && count_lines(text.out, "") == 4, name + "finalize: process 0 counts 1 solve on the device and 4 left to the CPU solver", all);
+    }
+    if (reads) {
+      check(text.err.empty() && (rank == 0 || text.out.empty()), name + "solves left to the CPU: only process 0 prints, and nothing goes to stderr",
+          one_line(text.out + text.err));
+    }
+  }
+
+  // 10. An error of the linear system, not of the device: the text of the
+  // CPU solver, not written to stderr by the device layer.
+  {
+    const std::string name = "[switches: " + join(good) + "] " + unit.c.name + ": ";
+    const Outcome ref = reference_solve(p, unit);
+    set_switches(good);
+    Outcome got;
+    std::vector<Outcome> next;
+    const Text text = captured([&] {
+      got = call_fsils_solve(p, unit);
+      next.push_back(call_fsils_solve(p, gmres3));
+      fsils_dev::finalize();
+    });
+    check(ref.error.find("A zero matrix norm has been computed") != std::string::npos,
+        name + "FSILS itself stops with 'A zero matrix norm has been computed'", ref.error);
+    check(got.solverError && got.error == ref.error && !got.error.empty(),
+        name + "fsils_solve ends with a SolverError that has the text of the CPU solver and no name of a process", got.error);
+    if (reads) {
+      check(text.err.empty(), name + "the device layer writes nothing to stderr for a SolverError", one_line(text.err));
+    }
+    compare(name + "the next solve against the CPU solver", takenRef[0], next[0], exactMgs, gmres3.c);
+  }
+
+  // 11. An lhs that is made again. fsils_lhs_free and fsils_lhs_create tell
+  // the device solver, which then has no copy of that lhs; sizes and
+  // addresses need not show the change. Here the lhs comes back with the
+  // same sizes, another order of its nodes and, with most allocators, in
+  // the same memory.
+  {
+    const std::string name = "[switches: " + join(good) + ", an lhs that is made again] ";
+    const Request plain = make_request("GMRES, 3 unknowns per node", LinearSolverType::LS_TYPE_GMRES, 3, 100, 10, res_none, 47);
+    std::vector<Outcome> ref, got;
+    bool samePlace = false;
+    set_switches(good);
+    Text first, middle, second;
+    {
+      Problem c(meshes[mesh_quadrants], 0);
+      const auto places = [&] {
+        std::vector<const int*> where = {c.lhs.rowPtr.data(), c.lhs.colPtr.data()};
+        if (c.lhs.commu.nTasks != 1) {
+          for (int i = 0; i < c.lhs.nReq; i++) {
+            where.push_back(c.lhs.cS[i].ptr.data());
+          }
+        }
+        return where;
+      };
+      first = captured([&] {
+        ref.push_back(reference_solve(c, plain));
+        got.push_back(call_fsils_solve(c, plain));
+
+        c.recreate(meshes[mesh_quadrants], 0, 1, true);
+        ref.push_back(reference_solve(c, plain));
+        got.push_back(call_fsils_solve(c, plain));
+
+        const std::vector<const int*> before = places();
+        c.recreate(meshes[mesh_quadrants], 0, 2, false);
+        samePlace = (places() == before);
+        ref.push_back(reference_solve(c, plain));
+        got.push_back(call_fsils_solve(c, plain));
+
+        // Made again and not solved: what finalize() reports next is what
+        // fsils_lhs_create left of the device copy.
+        c.recreate(meshes[mesh_quadrants], 0, 3, false);
+      });
+      middle = captured([&] { fsils_dev::finalize(); });
+      second = captured([&] {
+        c.recreate(meshes[mesh_slabs], 0, 0, true);
+        ref.push_back(reference_solve(c, plain));
+        got.push_back(call_fsils_solve(c, plain));
+      });
+    }
+    const Text end = captured([&] { fsils_dev::finalize(); });
+
+    const char* const state[4] = {"the first solve", "freed and made again with another order of the nodes",
+        "made again, without being freed, with a third order of the nodes", "freed and made again from another mesh"};
+    for (int k = 0; k < 4; k++) {
+      compare(name + state[k] + ": fsils_solve on the device against the CPU solver", ref[k], got[k], exactMgs, plain.c);
+    }
+    if (!on_all(samePlace)) {
+      not_run(name + "made again without being freed, in the same memory", "the allocator gave the lhs other memory on some process; "
+          "that fsils_lhs_create tells the device solver is shown by the device memory finalize reports");
+    }
+    if (reads && rank == 0) {
+      check(count_lines(middle.out, "[fsils_dev] 3 solve(s) on the device (3 GMRES, 0 CG), 0 left to the CPU solver; the structure of a matrix was sent 3 time(s). ") == 1,
+          name + "finalize: the structure was sent once for every time the lhs was made and solved", one_line(middle.out));
+      check(count_lines(end.out, "[fsils_dev] 1 solve(s) on the device (1 GMRES, 0 CG), 0 left to the CPU solver; the structure of a matrix was sent 1 time(s). ") == 1,
+          name + "finalize: a device solver that starts after finalize counts from 0", one_line(end.out));
+      if (host) {
+        check(count_lines(first.out, "device memory in use:") == 1 && count_lines(first.out, "device memory in use: 0 bytes vectors, 0 bytes matrices, ") == 0,
+            name + "the first solve: device memory of vectors and matrices is in use", one_line(first.out));
+        check(count_lines(middle.out, "device memory in use: 0 bytes vectors, 0 bytes matrices, ") == 1,
+            name + "finalize: once fsils_lhs_create has made the lhs again, no device memory of vectors and matrices is in use", one_line(middle.out));
+        check(count_lines(end.out, "device memory in use: 0 bytes vectors, 0 bytes matrices, ") == 1,
+            name + "finalize: once fsils_lhs_free has freed the lhs, no device memory of vectors and matrices is in use", one_line(end.out));
+      }
+    }
+  }
+
+  // 12. Processes without nodes, through fsils_solve.
+  {
+    const std::string name = "[switches: " + join(good) + ", " + meshes[mesh_one].name + "] ";
+    Problem e(meshes[mesh_one], 4);
+    make_faces(e, 3, 3, false);
+    const std::vector<Request> requests = {gmres3, gmres4, cg3};
+    std::vector<Outcome> ref, got;
+    for (const Request& q : requests) {
+      ref.push_back(reference_solve(e, q));
+    }
+    const Text text = run(e, good, requests, got);
+    for (size_t k = 0; k < requests.size(); k++) {
+      compare(name + requests[k].c.name + ": fsils_solve on the device against the CPU solver", ref[k], got[k], exactMgs, requests[k].c);
+    }
+    if (reads) {
+      check((rank == 0) ? (count_lines(text.out, "run on a device") == 1 && count_lines(text.out, "3 solve(s) on the device (2 GMRES, 1 CG)") == 1)
+          : text.out.empty(), name + "process 0 prints the first line and the summary, also when it has no nodes; the others print nothing", one_line(text.out));
+    }
+  }
+
+  set_switches({});
+  fsils_dev::finalize();
+}
+
+//---------------
+// provoke_error
+//---------------
+// --fail-rank R: process R makes an error of the device inside
+// fsils_dev::guarded while the others wait for it in an MPI call. The error
+// leaves run_solver_tests() as an exception; main() prints it with the rank
+// and ends the run for all processes, with a status that is not 0.
+//
+void provoke_error()
+{
+  if (args.fail_rank < 0) {
+    return;
+  }
+  if (args.fail_rank >= size) {
+    check(false, "--fail-rank names a process of this run", "rank " + std::to_string(args.fail_rank) + " of " + std::to_string(size));
+    return;
+  }
+  if (rank == args.fail_rank) {
+    const std::unique_ptr<fsils_dev::Backend> be = make_backend(false, false);
+    const int rowPtr[2] = {0, 0}, colPtr[1] = {0};
+    fsils_dev::Matrix* const A = be->matrix_create(3, 1, 1, 1, rowPtr, colPtr);
+    double* const gone = be->vec_create(A, 2);
+    be->vec_destroy(gone);
+    std::fflush(stdout);
+    fsils_dev::guarded([&] { be->vec_zero(A, gone); });
+    check(false, "--fail-rank: an operation on a vector that was destroyed is an error of the back end");
+  }
+
+  // Reached by the failing process only if nothing failed.
+  MPI_Barrier(MPI_COMM_WORLD);
+}
+
+//---------------
+// make_backends
+//---------------
+// The back ends the tests run on. False if one could not be made on any
+// process (said by a failing check): nothing can be tested then.
+//
+bool make_backends(std::vector<BackendUnderTest>& backends)
+{
+  const auto add = [&](const std::string& label, const bool serialOrder, const bool grid, const bool reverse) {
+    BackendUnderTest b;
+    b.label = label;
+    b.serialOrder = serialOrder;
+    b.be = make_backend(grid, reverse);
+    backends.push_back(std::move(b));
+  };
+  std::string problem;
+  try {
+    if (args.backend == "host") {
+      add("host, order of FSILS", true, false, false);
+      add("host, order of a CUDA grid", false, true, false);
+      add("host, order of FSILS, threads in descending order", true, false, true);
+    } else {
+      // A GPU has one order of adding up; the bits of FSILS are never
+      // expected of it.
+      add("cuda", false, true, false);
+    }
+  } catch (const std::exception& e) {
+    problem = e.what();
+  }
+  check(problem.empty(), "the " + args.backend + " back end can be made", problem);
+  return on_all(problem.empty());
 }
 
 };
@@ -618,26 +2863,68 @@ void run_solver_tests()
   }
 
   std::vector<BackendUnderTest> backends;
-  {
-    BackendUnderTest b;
-    b.label = args.backend + ", order of FSILS";
-    b.serialOrder = (args.backend == "host");
-    b.be = make_backend(false, false);
-    backends.push_back(std::move(b));
+  if (!make_backends(backends)) {
+    return;
   }
 
   const std::vector<Mesh> meshes = make_meshes();
   for (const Mesh& mesh : meshes) {
-    Problem p(mesh, 0);
-    if (rank == 0 && args.verbose) {
-      std::printf("mesh '%s': %d nodes\n", mesh.name.c_str(), mesh.gnNo);
-    }
+    Problem p(mesh, 4);
+    make_faces(p, 3, 3, false);
     for (const int dof : {3, 4}) {
       for (BackendUnderTest& b : backends) {
         test_operations(p, dof, b);
       }
     }
+
+    // The solvers live as long as the lhs they have copies of.
+    std::vector<Variant> variants = make_variants(backends);
+    for (const int dof : {3, 4}) {
+      run_cases(p, dof, standard_cases(), variants, "faces of 3 components");
+    }
+    for (const Variant& v : variants) {
+      check(v.solver->structure_copies() == 2, "[" + p.mesh.name + "] (" + v.label + ") all solves of an lhs with 3 and with 4 "
+          "unknowns per node sent its structure twice", std::to_string(v.solver->structure_copies()) + " times");
+    }
+
+    make_faces(p, 4, 4, false);
+    for (const int dof : {3, 4}) {
+      run_cases(p, dof, short_cases(), variants, "faces of 4 components");
+    }
+
+    make_faces(p, 3, 4, false);
+    run_cases(p, 3, short_cases(), variants, "faces of 3 and of 4 components");
+    test_refusals(p, 4, variants, "faces of 3 and of 4 components", "coupled faces with different numbers of components");
+
+    make_faces(p, 3, 3, true);
+    for (const int dof : {3, 4}) {
+      test_refusals(p, dof, variants, "two faces with a common node on one process",
+          "a node that belongs to two coupled faces (or twice to one)");
+    }
   }
+
+  test_bookkeeping(meshes);
+  test_dispatch(meshes);
+
+  for (BackendUnderTest& b : backends) {
+    std::string error;
+    try {
+      b.be->shutdown();
+    } catch (const std::exception& e) {
+      error = e.what();
+    }
+    check(error.empty(), "(" + b.label + ") the back end shuts down without an error after all tests", error);
+  }
+
+  double worst = 0.0;
+  MPI_Allreduce(&worst_difference, &worst, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+  if (rank == 0) {
+    std::printf("part 2: largest relative difference of a solution from that of FSILS where its bits are not expected "
+        "(classical Gram-Schmidt, sums in the order of a GPU): %.3e, allowed %.1e\n", worst, tol_same_steps);
+    std::fflush(stdout);
+  }
+
+  provoke_error();
 }
 
 };
