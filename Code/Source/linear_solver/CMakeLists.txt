@@ -71,7 +71,8 @@ endif()
 # The same for the host side: on AArch64 the compiler would otherwise fuse
 # a*b+c, on x86-64 this changes nothing unless FMA is enabled.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(device/fsils_dev_host.cpp device/fsils_dev_solver.cpp
+  set_source_files_properties(device/fsils_dev_host.cpp device/fsils_dev_solver.cpp device/fsils_dev_test.cpp
+    device/fsils_dev_test_backend.cpp device/fsils_dev_test_solver.cpp
     PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
@@ -91,6 +92,27 @@ endif()
 # extra MPI libraries only if there are not set to NOT_FOUND or other null 
 if(SV_MPI_EXTRA_LIBRARY)
   target_link_libraries(${lib} ${SV_MPI_EXTRA_LIBRARY})
+endif()
+
+# Test program of the device solver. It is not part of the default build;
+# after a build through the top-level CMakeLists.txt it is made with
+#   cmake --build <build directory>/svMultiPhysics-build --target fsils_dev_test
+# and appears next to the solver executable. It links the FSILS library,
+# which needs these four files of the solver.
+add_executable(fsils_dev_test EXCLUDE_FROM_ALL
+  device/fsils_dev_test.h
+  device/fsils_dev_test.cpp
+  device/fsils_dev_test_backend.cpp
+  device/fsils_dev_test_solver.cpp
+  ${SV_SOURCE_DIR}/Source/solver/Array.cpp
+  ${SV_SOURCE_DIR}/Source/solver/Array3.cpp
+  ${SV_SOURCE_DIR}/Source/solver/Vector.cpp
+  ${SV_SOURCE_DIR}/Source/solver/utils.cpp
+)
+target_include_directories(fsils_dev_test PRIVATE ${SV_SOURCE_DIR}/ThirdParty/eigen/include/eigen3)
+target_link_libraries(fsils_dev_test ${lib})
+if(SV_MPI_EXTRA_LIBRARY)
+  target_link_libraries(fsils_dev_test ${SV_MPI_EXTRA_LIBRARY})
 endif()
 
 if(SV_INSTALL_LIBS)

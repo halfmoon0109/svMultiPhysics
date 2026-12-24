@@ -1,0 +1,80 @@
+// SPDX-FileCopyrightText: Copyright (c) Stanford University, The Regents of the University of California, and others.
+// SPDX-License-Identifier: BSD-3-Clause
+
+// What the parts of the test program of the FSILS device solver share:
+// its options, the bookkeeping of checks, and a few helpers.
+//
+//   fsils_dev_test.cpp           main(): options, the two parts, the summary
+//   fsils_dev_test_backend.cpp   part 1: every operation of the interface of
+//                                fsils_dev.h against loops written in the
+//                                test; each process for itself, no MPI
+//   fsils_dev_test_solver.cpp    part 2: the solver layer against the FSILS
+//                                routines it replaces, on meshes split among
+//                                the processes; all processes together
+//
+// A check never ends the program: it is counted, and printed if it fails
+// (or always, with --verbose). The exit status is 1 if any check of any
+// process failed.
+
+#ifndef FSILS_DEV_TEST_H
+#define FSILS_DEV_TEST_H
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace fsils_dev_test {
+
+struct Args
+{
+  std::string backend = "host";  // --backend host|cuda
+  bool backend_part = true;      // --only backend|solver switches one of them off
+  bool solver_part = true;
+  bool verbose = false;          // --verbose: print the checks that pass too
+  int fail_rank = -1;            // --fail-rank R: see run_solver_tests()
+};
+
+extern Args args;
+
+// Rank of this process and number of processes (MPI_COMM_WORLD).
+extern int rank;
+extern int size;
+
+// Records one check. 'name' says what is checked, 'detail' what was found
+// (shown when it fails). Returns 'ok'.
+bool check(const bool ok, const std::string& name, const std::string& detail = "");
+
+// Records that a check could not be made here and why (no failure).
+void not_run(const std::string& name, const std::string& why);
+
+// True if fn() throws a std::runtime_error whose text contains every
+// one of the parts in 'parts' (separated by '|'); recorded as a check.
+bool check_throws(const std::function<void()>& fn, const std::string& parts, const std::string& name);
+
+// Number of entries of a and b that differ in any bit (NaN equals NaN of
+// the same bits).
+size_t bit_differences(const double* a, const double* b, const size_t n);
+
+// Largest |a[i] - b[i]| divided by the largest |a[i]| (0 if all are 0;
+// infinity if a value is not finite in one array only).
+double relative_difference(const double* a, const double* b, const size_t n);
+
+// Records the check 'a and b have the same bits' with the count and the
+// relative difference as detail.
+bool check_same_bits(const double* a, const double* b, const size_t n, const std::string& name);
+
+// Records the check 'relative_difference(a, b) <= tol'.
+bool check_close(const double* a, const double* b, const size_t n, const double tol, const std::string& name);
+
+// Deterministic numbers in (-1, 1) from a 64-bit state (the same on every
+// machine; a process may seed with its rank or with a global node number).
+double random_value(std::uint64_t& state);
+
+// Part 1 and part 2, see above.
+void run_backend_tests();
+void run_solver_tests();
+
+};
+
+#endif
