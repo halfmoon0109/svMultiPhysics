@@ -640,7 +640,8 @@ void test_launch_blocks()
         "got " + num(got));
   }
   const size_t most = GRID_MAX_BLOCKS * GRID_THREADS;
-  check(launch_blocks(most, "op") == GRID_MAX_BLOCKS, "launch_blocks: (2^31-1)*256 entries fill the largest grid, 2^31-1 blocks");
+  check(launch_blocks(most, "op") == GRID_MAX_BLOCKS,
+      "launch_blocks: (2^31-1)*256 entries fill the largest grid, 2^31-1 blocks");
   check(launch_blocks(most - 255, "op") == GRID_MAX_BLOCKS, "launch_blocks: (2^31-2)*256 + 1 entries need 2^31-1 blocks");
   check(launch_blocks(most - 256, "op") == GRID_MAX_BLOCKS - 1, "launch_blocks: (2^31-2)*256 entries need 2^31-2 blocks");
   helper_refuses("op_e", "launch_blocks: (2^31-1)*256 + 1 entries are refused, a grid has no 2^31 blocks",
@@ -662,14 +663,15 @@ void test_reduce_grids()
   using fsils_dev::reduce_blocks;
 
   const size_t top = std::numeric_limits<size_t>::max();
-  const size_t terms[] = {0, 1, 255, 256, 4095, 4096, 4097, 8192, 8193, 511 * 4096, 511 * 4096 + 1, 512 * 4096, 512 * 4096 + 1,
-      1000 * 4096, static_cast<size_t>(1) << 40, top - 1, top};
+  const size_t terms[] = {0, 1, 255, 256, 4095, 4096, 4097, 8192, 8193, 511 * 4096, 511 * 4096 + 1,
+      512 * 4096, 512 * 4096 + 1, 1000 * 4096, static_cast<size_t>(1) << 40, top - 1, top};
   for (const size_t n : terms) {
     size_t expected = n / GRID_BLOCK_TERMS + (n % GRID_BLOCK_TERMS != 0 ? 1 : 0);
     expected = std::min(std::max(expected, static_cast<size_t>(1)), GRID_MAX_SEG_BLOCKS);
     const ReduceGrid g = device_reduce_grid(n);
-    check(g.segBlocks == expected && g.threads == GRID_THREADS, "device_reduce_grid: segments of up to " + num(n) + " terms get "
-        + num(expected) + " blocks of 256 threads each", "got " + num(g.segBlocks) + " blocks of " + num(g.threads) + " threads");
+    check(g.segBlocks == expected && g.threads == GRID_THREADS, "device_reduce_grid: segments of up to "
+        + num(n) + " terms get " + num(expected) + " blocks of 256 threads each", "got " + num(g.segBlocks) + " blocks of "
+        + num(g.threads) + " threads");
   }
 
   const ReduceGrid widest{GRID_MAX_SEG_BLOCKS, GRID_THREADS};
@@ -678,7 +680,8 @@ void test_reduce_grids()
   check(reduce_blocks(1, single, "op") == 1, "reduce_blocks: 1 segment of 1 block");
   check(reduce_blocks(251, widest, "op") == 128512, "reduce_blocks: 251 segments of 512 blocks are 128512 blocks");
   check(reduce_blocks(4194303, widest, "op") == 2147483136, "reduce_blocks: 4194303 segments of 512 blocks fit into a grid");
-  check(reduce_blocks(GRID_MAX_BLOCKS, single, "op") == GRID_MAX_BLOCKS, "reduce_blocks: 2^31-1 segments of 1 block fit into a grid");
+  check(reduce_blocks(GRID_MAX_BLOCKS, single, "op") == GRID_MAX_BLOCKS,
+      "reduce_blocks: 2^31-1 segments of 1 block fit into a grid");
   helper_refuses("op_g", "reduce_blocks: 4194304 segments of 512 blocks are 2^31 blocks and refused",
       [&]() { reduce_blocks(4194304, widest, "op_g"); });
   helper_refuses("op_h", "reduce_blocks: 2^31 segments of 1 block are refused",
@@ -715,11 +718,13 @@ void test_reduce_grids()
 
     double one[3] = {7.0, 7.0, 7.0};
     combine_partials(partial + 3, 3, 1, one);
-    check_same_bits(partial + 3, one, 3, "combine_partials: with one block per segment the sum is the block sum, sign of zero included");
+    check_same_bits(partial + 3, one, 3,
+        "combine_partials: with one block per segment the sum is the block sum, sign of zero included");
     const double minusZero[2] = {-0.0, -0.0};
     double zeros[2] = {7.0, 7.0};
     combine_partials(minusZero, 2, 1, zeros);
-    check_same_bits(minusZero, zeros, 2, "combine_partials: a block sum of -0 stays -0 (nothing is added to the first block)");
+    check_same_bits(minusZero, zeros, 2,
+        "combine_partials: a block sum of -0 stays -0 (nothing is added to the first block)");
     double none[1] = {7.0};
     combine_partials(partial, 0, 4, none);
     check(none[0] == 7.0, "combine_partials: no segments, nothing written");
@@ -764,16 +769,18 @@ void test_select_device()
     check(ok, "select_device: with one visible device every process uses it");
   }
   check(select_device(options(-1, 0, 3), 2) == 0 && select_device(options(-1, 1, 3), 2) == 0
-      && select_device(options(-1, 2, 3), 2) == 1, "select_device: 3 processes on 2 devices: 0, 0, 1 (local_rank * devices / local_size)");
+      && select_device(options(-1, 2, 3), 2) == 1,
+      "select_device: 3 processes on 2 devices: 0, 0, 1 (local_rank * devices / local_size)");
   check(select_device(options(-1, 0, 2), 8) == 0 && select_device(options(-1, 1, 2), 8) == 4,
       "select_device: 2 processes on 8 devices: 0 and 4");
   check(select_device(options(-1, 5, 6), 6) == 5 && select_device(options(-1, 2, 6), 6) == 2,
       "select_device: as many processes as devices: one each");
   check(select_device(options(-1, 2000000000, 2147483647), 8) == 7,
       "select_device: local rank 2000000000 of 2147483647 on 8 devices is device 7 (the product needs 64 bits)");
-  check(select_device(options(2, 0, 1), 4) == 2 && select_device(options(3, 7, 48), 4) == 3 && select_device(options(0, 0, 1), 1) == 0,
-      "select_device: a device that was asked for is used");
-  check(select_device(options(1, -5, 0), 2) == 1, "select_device: a device that was asked for does not depend on the local rank");
+  check(select_device(options(2, 0, 1), 4) == 2 && select_device(options(3, 7, 48), 4) == 3
+      && select_device(options(0, 0, 1), 1) == 0, "select_device: a device that was asked for is used");
+  check(select_device(options(1, -5, 0), 2) == 1,
+      "select_device: a device that was asked for does not depend on the local rank");
 
   cuda_refuses("no visible device is an error", options(-1, 0, 1), 0);
   cuda_refuses("a negative number of devices is an error", options(-1, 0, 1), -1);
@@ -820,12 +827,16 @@ void test_format_bytes()
   const std::string some = fsils_dev::cuda_init_context(2, 4, o);
   check(some.find("device 2 of 4") != std::string::npos && some.find("local rank 3 of 48") != std::string::npos,
       "cuda_init_context: afterwards it names the device and the local rank", some);
+  const std::string first = fsils_dev::cuda_init_context(0, 1, o);
+  check(first.find("device 0 of 1") != std::string::npos && first.find("no CUDA device") == std::string::npos,
+      "cuda_init_context: device 0 is a device that was chosen", first);
   const std::string line = fsils_dev::cuda_device_line(2, 4, "Model X", 8, 6, static_cast<size_t>(3) << 30,
       static_cast<size_t>(1) << 34, o);
   check(line.find("device 2 of 4") != std::string::npos && line.find("Model X") != std::string::npos
       && line.find("8.6") != std::string::npos && line.find("3.00 GiB of 16.00 GiB") != std::string::npos
       && line.find("local rank 3 of 48") != std::string::npos && line.find("waiting") == std::string::npos
-      && line.find('\n') == std::string::npos, "cuda_device_line: device, model, capability, free of total memory, local rank; one line",
+      && line.find('\n') == std::string::npos,
+      "cuda_device_line: device, model, capability, free of total memory, local rank; one line",
       line);
   o.sync = true;
   check(fsils_dev::cuda_device_line(2, 4, "Model X", 8, 6, 1, 2, o).find("waiting after every launch") != std::string::npos,
@@ -878,7 +889,8 @@ void test_templates()
   const size_t farEntry = farBlock * 256 + 255;
   calls = 0;
   for_thread(Mark{&entry, &calls}, farEntry + 1, farBlock, 256, 255);
-  check(calls == 1 && entry == farEntry, "for_thread: thread 255 of block 2^31-2 handles entry 549755813631 (64 bits)", num(entry));
+  check(calls == 1 && entry == farEntry,
+      "for_thread: thread 255 of block 2^31-2 handles entry 549755813631 (64 bits)", num(entry));
   calls = 0;
   for_thread(Mark{&entry, &calls}, farEntry, farBlock, 256, 255);
   check(calls == 0, "for_thread: with 549755813631 entries that thread does nothing");
@@ -912,7 +924,8 @@ void test_templates()
   const size_t wide = static_cast<size_t>(1) << 30;
   r = reduce_thread_sum(Probe{seen}, wide, GRID_MAX_BLOCKS - 1, 256, 255);
   check(seen[0] == 1 && seen[1] == (wide - 2) * 256 + 255 && seen[2] == wide * 256,
-      "reduce_thread_sum: 2^30 blocks per segment: first term and stride beyond 2^32 (64 bits)", num(seen[1]) + ", " + num(seen[2]));
+      "reduce_thread_sum: 2^30 blocks per segment: first term and stride beyond 2^32 (64 bits)",
+      num(seen[1]) + ", " + num(seen[2]));
 
   // reduce_tree_step: the lower 'width' threads each add the sum 'width'
   // above. All levels, threads ascending or descending, give the tree of
@@ -923,7 +936,8 @@ void test_templates()
       reduce_tree_step(sums, 4, t);
     }
     const double expected[8] = {17.0, 34.0, 68.0, 136.0, 16.0, 32.0, 64.0, 128.0};
-    check_same_bits(expected, sums, 8, "reduce_tree_step: with width 4 the sums 0..3 take the sums 4..7, which stay as they are");
+    check_same_bits(expected, sums, 8,
+        "reduce_tree_step: with width 4 the sums 0..3 take the sums 4..7, which stay as they are");
     reduce_tree_step(sums, 2, 2);
     reduce_tree_step(sums, 2, 7);
     check_same_bits(expected, sums, 8, "reduce_tree_step: a thread at or above the width does nothing");
@@ -1143,7 +1157,8 @@ void test_far_reductions()
     }
   }
   const double gotAll = fsils_dev::Dot{u, v, n}(0, first, stride);
-  check(gotAll == all, name + ", Dot: the terms 2^33 + 2 - 3*131072, ..., 2^33 + 2 of a segment of 2^33 + 3, added in ascending order");
+  check(gotAll == all, name
+      + ", Dot: the terms 2^33 + 2 - 3*131072, ..., 2^33 + 2 of a segment of 2^33 + 3, added in ascending order");
   const double gotThree = fsils_dev::Dot{u, v, n - 1}(0, first, stride);
   check(gotThree == three, name + ", Dot: with 2^33 + 2 terms the term 2^33 + 2 is not added");
 
@@ -1162,7 +1177,8 @@ void test_far_reductions()
     }
   }
   const double gotMdot = fsils_dev::Mdot{u, v, len, owned - 1}(1, start, stride);
-  check(gotMdot == two, name + ", Mdot: segment 1 reads the vector that starts at value 2^32 + 1, up to its owned values and not beyond");
+  check(gotMdot == two, name
+      + ", Mdot: segment 1 reads the vector that starts at value 2^32 + 1, up to its owned values and not beyond");
 }
 
 //---------------
@@ -1210,7 +1226,7 @@ void test_far_spmv()
     std::copy(x.begin(), x.begin() + dof, Us.get() + nd * 12);
     double* out = KUs.get() + nd * row;
     for (size_t r = 0; r < nd + 2; r++) {
-      out[r - 1] = 77.0;
+      (out - 1)[r] = 77.0;
     }
     if (dof == 4) {
       fsils_dev::SpmvBsr4{rps.get(), cps.get(), Ks.get(), Us.get(), KUs.get()}(row);
@@ -1269,10 +1285,12 @@ void test_far_faces()
   }
   const fsils_dev::BcGather gather{off, node, val, X, ncomp, dof};
   const double got = gather(1, 0, 1);
-  check(got == expected, name + ", BcGather: face 1 with the entries 1500000000 to 1500000002, the first for node 1500000001");
+  check(got == expected, name
+      + ", BcGather: face 1 with the entries 1500000000 to 1500000002, the first for node 1500000001");
   const double gotMiddle = gather(1, 1, 2);
   check(gotMiddle == middle, name + ", BcGather: from its term 1 with stride 2 the face has one term, entry 1500000001");
-  check(gather(1, 3, 1) == 0.0 && gather(1, 1000, 7) == 0.0, name + ", BcGather: beyond the last entry of the face nothing is added");
+  check(gather(1, 3, 1) == 0.0 && gather(1, 1000, 7) == 0.0, name
+      + ", BcGather: beyond the last entry of the face nothing is added");
 
   // The scatter entry 1500000000 belongs to face 2 and updates the far node.
   faces.get()[e0] = 2;
@@ -1390,8 +1408,9 @@ void test_registry()
   DevBlock block;
   Registry::Entry entry;
   MemoryUse use = reg.use();
-  check(reg.size() == 0 && use.vectors == 0 && use.matrices == 0 && use.work == 0 && reg.find(handle(0x1000), 0, start) == nullptr
-      && !reg.pop(block) && !reg.remove(handle(0x1000), block, entry), at + "an empty registry holds nothing, finds nothing and gives nothing");
+  check(reg.size() == 0 && use.vectors == 0 && use.matrices == 0 && use.work == 0
+      && reg.find(handle(0x1000), 0, start) == nullptr && !reg.pop(block) && !reg.remove(handle(0x1000), block, entry), at
+      + "an empty registry holds nothing, finds nothing and gives nothing");
 
   // Three blocks; the second begins where the first ends, as two blocks of
   // a device may.
@@ -1406,8 +1425,9 @@ void test_registry()
   reg.add(a, 64, MemKind::vectors, 16);
   reg.add(b, 8, MemKind::work, 0);
   use = reg.use();
-  check(reg.size() == 3 && use.vectors == 64 && use.matrices == 32 && use.work == 8, at + "the bytes of three blocks are counted by their kind",
-      num(use.vectors) + ", " + num(use.matrices) + ", " + num(use.work));
+  check(reg.size() == 3 && use.vectors == 64 && use.matrices == 32 && use.work == 8, at
+      + "the bytes of three blocks are counted by their kind", num(use.vectors) + ", " + num(use.matrices)
+      + ", " + num(use.work));
 
   struct Query
   {
@@ -1444,12 +1464,15 @@ void test_registry()
     if (ok && e != nullptr) {
       ok = start == starts[q.expected] && e->bytes == sizes[q.expected] && e->addr == memory + q.expected;
     }
-    check(ok, at + "find: " + q.name + (q.expected < 0 ? " is not found" : " is found, with the start, size and address of its block"));
+    check(ok, at + "find: " + q.name
+        + (q.expected < 0 ? " is not found" : " is found, with the start, size and address of its block"));
   }
   const Registry::Entry* e = reg.find(handle(0x1020), 16, start);
-  check(e != nullptr && e->kind == MemKind::vectors && e->unit == 16, at + "find: the entry tells kind and vector length of the block");
+  check(e != nullptr && e->kind == MemKind::vectors && e->unit == 16, at
+      + "find: the entry tells kind and vector length of the block");
 
-  check(!reg.remove(handle(0x1010), block, entry) && reg.size() == 3, at + "remove: a handle inside a block removes nothing");
+  check(!reg.remove(handle(0x1010), block, entry) && reg.size() == 3, at
+      + "remove: a handle inside a block removes nothing");
   check(reg.remove(handle(0x1000), block, entry) && block.handle == a.handle && block.addr == a.addr && entry.bytes == 64
       && entry.kind == MemKind::vectors && entry.unit == 16 && reg.size() == 2,
       at + "remove: the handle of a block removes it and gives back handle, address and entry");
@@ -1457,7 +1480,8 @@ void test_registry()
       && !reg.remove(handle(0x1000), block, entry), at + "remove: a removed block is not found and not removed again");
   use = reg.use();
   check(use.vectors == 0 && use.matrices == 32 && use.work == 8, at + "the bytes of a removed block are not counted");
-  check(reg.find(handle(0x1040), 8, start) != nullptr && start == 0x1040, at + "the neighbours of a removed block are still found");
+  check(reg.find(handle(0x1040), 8, start) != nullptr && start == 0x1040, at
+      + "the neighbours of a removed block are still found");
 
   bool first = reg.pop(block);
   const void* one = block.handle;
@@ -1508,6 +1532,7 @@ struct SpyLog
   bool ownGrid = false;                 // reduce_grid answers 5 blocks of 64 threads
   int failAlloc = 0;                    // the n-th call from now throws (0: none)
   int failFree = 0;
+  int failFreeToo = 0;                  // a second release that fails, counted like the first
   int failUpload = 0;
   int failReduce = 0;
   std::uintptr_t next = 0x0070000000000000ull;
@@ -1530,7 +1555,8 @@ struct SpyLog
         return "B" + num(k) + "+" + num(a - b.addr);
       }
     }
-    violations.push_back("an address with " + num(bytes) + " bytes behind it that is not inside a live block of the runtime");
+    violations.push_back("an address with " + num(bytes)
+        + " bytes behind it that is not inside a live block of the runtime");
     return "?";
   }
 
@@ -1603,12 +1629,14 @@ std::string spy_real(const double v)
 // The fields of a function object, as the back end has filled them in.
 std::string spy_kernel(const fsils_dev::SpmvBsr4& f)
 {
-  return "SpmvBsr4 rp=" + spy_at(f.rp) + " cp=" + spy_at(f.cp) + " K=" + spy_at(f.K) + " U=" + spy_at(f.U) + " KU=" + spy_at(f.KU);
+  return "SpmvBsr4 rp=" + spy_at(f.rp) + " cp=" + spy_at(f.cp) + " K=" + spy_at(f.K) + " U=" + spy_at(f.U)
+      + " KU=" + spy_at(f.KU);
 }
 
 std::string spy_kernel(const fsils_dev::SpmvBsr3& f)
 {
-  return "SpmvBsr3 rp=" + spy_at(f.rp) + " cp=" + spy_at(f.cp) + " K=" + spy_at(f.K) + " U=" + spy_at(f.U) + " KU=" + spy_at(f.KU);
+  return "SpmvBsr3 rp=" + spy_at(f.rp) + " cp=" + spy_at(f.cp) + " K=" + spy_at(f.K) + " U=" + spy_at(f.U)
+      + " KU=" + spy_at(f.KU);
 }
 
 std::string spy_kernel(const fsils_dev::Axpy& f)
@@ -1638,7 +1666,8 @@ std::string spy_kernel(const fsils_dev::SubRev& f)
 
 std::string spy_kernel(const fsils_dev::Maxpy& f)
 {
-  return "Maxpy U=" + spy_at(f.U) + " coef=" + spy_at(f.coef) + " w=" + spy_at(f.w) + " len=" + num(f.len) + " count=" + num(f.count);
+  return "Maxpy U=" + spy_at(f.U) + " coef=" + spy_at(f.coef) + " w=" + spy_at(f.w) + " len=" + num(f.len)
+      + " count=" + num(f.count);
 }
 
 std::string spy_kernel(const fsils_dev::Dot& f)
@@ -1653,14 +1682,14 @@ std::string spy_kernel(const fsils_dev::Mdot& f)
 
 std::string spy_kernel(const fsils_dev::BcGather& f)
 {
-  return "BcGather off=" + spy_at(f.off) + " node=" + spy_at(f.node) + " val=" + spy_at(f.val) + " X=" + spy_at(f.X) + " ncomp="
-      + num(f.ncomp) + " dof=" + num(f.dof);
+  return "BcGather off=" + spy_at(f.off) + " node=" + spy_at(f.node) + " val=" + spy_at(f.val) + " X="
+      + spy_at(f.X) + " ncomp=" + num(f.ncomp) + " dof=" + num(f.dof);
 }
 
 std::string spy_kernel(const fsils_dev::BcScatter& f)
 {
-  return "BcScatter face=" + spy_at(f.face) + " node=" + spy_at(f.node) + " val=" + spy_at(f.val) + " coef=" + spy_at(f.coef) + " S="
-      + spy_at(f.S) + " Y=" + spy_at(f.Y) + " ncomp=" + num(f.ncomp) + " dof=" + num(f.dof);
+  return "BcScatter face=" + spy_at(f.face) + " node=" + spy_at(f.node) + " val=" + spy_at(f.val) + " coef="
+      + spy_at(f.coef) + " S=" + spy_at(f.S) + " Y=" + spy_at(f.Y) + " ncomp=" + num(f.ncomp) + " dof=" + num(f.dof);
 }
 
 std::string spy_kernel(const fsils_dev::HaloPack& f)
@@ -1670,8 +1699,8 @@ std::string spy_kernel(const fsils_dev::HaloPack& f)
 
 std::string spy_kernel(const fsils_dev::HaloUnpackAdd& f)
 {
-  return "HaloUnpackAdd node=" + spy_at(f.node) + " off=" + spy_at(f.off) + " pos=" + spy_at(f.pos) + " buf=" + spy_at(f.buf) + " X="
-      + spy_at(f.X) + " dof=" + num(f.dof);
+  return "HaloUnpackAdd node=" + spy_at(f.node) + " off=" + spy_at(f.off) + " pos=" + spy_at(f.pos)
+      + " buf=" + spy_at(f.buf) + " X=" + spy_at(f.X) + " dof=" + num(f.dof);
 }
 
 //------------
@@ -1734,8 +1763,11 @@ class SpyRuntime
         log.violations.push_back(SpyLog::text(what) + ": the release of something that is not a live block of the runtime");
       }
       log.calls.push_back("free " + SpyLog::text(what) + " " + label);
-      if (log.failFree > 0 && --log.failFree == 0) {
-        throw std::runtime_error("[fsils_dev spy] " + SpyLog::text(what) + ": the test lets the release of " + label + " fail");
+      const bool first = log.failFree > 0 && --log.failFree == 0;
+      const bool second = log.failFreeToo > 0 && --log.failFreeToo == 0;
+      if (first || second) {
+        throw std::runtime_error("[fsils_dev spy] " + SpyLog::text(what)
+            + ": the test lets the release of " + label + " fail");
       }
     }
 
@@ -1816,7 +1848,8 @@ class SpyRuntime
       SpyLog& log = *spy;
       if (blocks < 1 || blocks > SPY_MAX_REDUCE_BLOCKS) {
         log.violations.push_back(SpyLog::text(what) + ": a reduction over " + num(blocks) + " blocks");
-        throw std::logic_error("the recording runtime of the test was asked for a reduction over " + num(blocks) + " blocks");
+        throw std::logic_error("the recording runtime of the test was asked for a reduction over "
+            + num(blocks) + " blocks");
       }
       const std::string where = log.place(partial, blocks * sizeof(double));
       log.calls.push_back("reduce " + SpyLog::text(what) + " blocks=" + num(blocks) + " grid=" + num(grid.segBlocks) + "x"
@@ -1944,8 +1977,19 @@ void test_spy_calls()
   double* w = be->vec_create(A, 3);
   const std::string W = log.newest();
   s.did("vec_create asks for count*dof*nNo values", {"alloc vec_create 480 = " + G, "alloc vec_create 360 = " + W});
-  check(log.is_handle(g, G) && log.is_handle(w, W), "recording runtime: vec_create returns the handle of the runtime, not its address");
+  check(log.is_handle(g, G) && log.is_handle(w, W),
+      "recording runtime: vec_create returns the handle of the runtime, not its address");
   const size_t len = 15;
+
+  // Sizes that do not fit. "The text starts with "[fsils_dev" and names
+  // the back end and the operation".
+  refused("spy", "vec_create", "does not fit",
+      "recording runtime: vec_create: the error for 2^64-1 vectors, whose values 64 bits "
+      "cannot count, names the back end and the operation",
+      [&]() { be->vec_create(A, std::numeric_limits<size_t>::max()); });
+  check_throws([&]() { be->vec_create(A, static_cast<size_t>(1) << 59); }, "[fsils_dev|vec_create|does not fit",
+      "recording runtime: vec_create: 2^59 vectors of 15 values, whose bytes 64 bits cannot count, are refused");
+  s.did("vec_create asks the runtime for nothing when the size does not fit", {});
 
   // Vectors: the runtime gets the address behind the handle.
   be->vec_zero(A, g + 2 * len);
@@ -1984,7 +2028,8 @@ void test_spy_calls()
   check(log.sent_is(coef), "recording runtime: maxpy copies the coefficients of the caller");
   be->maxpy(A, g, 2, coef.data(), w);
   s.did("maxpy with fewer vectors uses the buffer it has",
-      {"upload maxpy " + Cf + "+0 16", "launch maxpy blocks=1 n=15 Maxpy U=" + G + "+0 coef=" + Cf + "+0 w=" + W + "+0 len=15 count=2"});
+      {"upload maxpy " + Cf + "+0 16", "launch maxpy blocks=1 n=15 Maxpy U=" + G + "+0 coef=" + Cf + "+0 w=" + W
+      + "+0 len=15 count=2"});
 
   // Reductions: the grid is the one the runtime chooses for the 12 owned
   // values, one partial sum per block comes back in one copy.
@@ -2012,7 +2057,8 @@ void test_spy_calls()
   r = be->dot(A, g, w);
   const std::string P6 = log.newest();
   s.did("dot on a runtime with 5 blocks per segment: a buffer of twice the old size, 5 blocks, 5 partial sums copied back",
-      {"free dot " + P3, "alloc dot 48 = " + P6, "reduce dot blocks=5 grid=5x64 partial=" + P6 + "+0 Dot u=" + G + "+0 v=" + W + "+0 n=12",
+      {"free dot " + P3, "alloc dot 48 = " + P6, "reduce dot blocks=5 grid=5x64 partial=" + P6 + "+0 Dot u=" + G
+      + "+0 v=" + W + "+0 n=12",
           "download dot " + P6 + "+0 40"});
   check(r == 15.0, "recording runtime: dot adds the partial sums of the 5 blocks of its segment", spy_real(r));
   be->mdot(A, g, 2, w, out);
@@ -2037,18 +2083,22 @@ void test_spy_calls()
   const std::string HB = log.newest();
   s.did("matrix_set_halo copies its four lists and asks for a buffer of dof*nPack values",
       {"alloc matrix_set_halo 12 = " + PN, "upload matrix_set_halo " + PN + "+0 12", "alloc matrix_set_halo 8 = " + HN,
-          "upload matrix_set_halo " + HN + "+0 8", "alloc matrix_set_halo 12 = " + HO, "upload matrix_set_halo " + HO + "+0 12",
-          "alloc matrix_set_halo 12 = " + HP, "upload matrix_set_halo " + HP + "+0 12", "alloc matrix_set_halo 72 = " + HB}, true);
+          "upload matrix_set_halo " + HN + "+0 8", "alloc matrix_set_halo 12 = " + HO,
+          "upload matrix_set_halo " + HO + "+0 12", "alloc matrix_set_halo 12 = " + HP, "upload matrix_set_halo " + HP
+          + "+0 12", "alloc matrix_set_halo 72 = " + HB}, true);
   std::vector<double> buf(10, 77.0);
   be->halo_pack(A, g + len, buf.data());
   s.did("halo_pack launches HaloPack over the 3 positions and copies the buffer back",
-      {"launch halo_pack blocks=1 n=3 HaloPack idx=" + PN + "+0 X=" + G + "+120 buf=" + HB + "+0 dof=3", "download halo_pack " + HB + "+0 72"});
-  check(buf[0] == 1.0 && buf[8] == 9.0 && buf[9] == 77.0, "recording runtime: halo_pack hands dof*nPack values to the caller, not one more");
+      {"launch halo_pack blocks=1 n=3 HaloPack idx=" + PN + "+0 X=" + G + "+120 buf=" + HB + "+0 dof=3",
+      "download halo_pack " + HB + "+0 72"});
+  check(buf[0] == 1.0 && buf[8] == 9.0 && buf[9] == 77.0,
+      "recording runtime: halo_pack hands dof*nPack values to the caller, not one more");
   buf.resize(9);
   be->halo_unpack_add(A, buf.data(), w + len);
   s.did("halo_unpack_add copies the buffer to the device, then launches HaloUnpackAdd over the 2 halo nodes",
       {"upload halo_unpack_add " + HB + "+0 72",
-          "launch halo_unpack_add blocks=1 n=2 HaloUnpackAdd node=" + HN + "+0 off=" + HO + "+0 pos=" + HP + "+0 buf=" + HB + "+0 X=" + W
+          "launch halo_unpack_add blocks=1 n=2 HaloUnpackAdd node=" + HN + "+0 off=" + HO + "+0 pos=" + HP
+          + "+0 buf=" + HB + "+0 X=" + W
               + "+120 dof=3"});
   check(log.sent_is(buf), "recording runtime: halo_unpack_add copies the values of the caller");
 
@@ -2070,15 +2120,17 @@ void test_spy_calls()
   const std::string FC = log.newest();
   s.did("matrix_set_faces copies its lists and the face of every scatter entry (0, 1, 1) and asks for room for 2*nFaces values",
       {"alloc matrix_set_faces 12 = " + GO, "upload matrix_set_faces " + GO + "+0 12", "alloc matrix_set_faces 12 = " + GN,
-          "upload matrix_set_faces " + GN + "+0 12", "alloc matrix_set_faces 48 = " + GV, "upload matrix_set_faces " + GV + "+0 48",
-          "alloc matrix_set_faces 12 = " + SN, "upload matrix_set_faces " + SN + "+0 12", "alloc matrix_set_faces 48 = " + SV,
-          "upload matrix_set_faces " + SV + "+0 48", "alloc matrix_set_faces 12 = " + SF, "upload matrix_set_faces " + SF + "+0 12",
+          "upload matrix_set_faces " + GN + "+0 12", "alloc matrix_set_faces 48 = " + GV,
+          "upload matrix_set_faces " + GV + "+0 48", "alloc matrix_set_faces 12 = " + SN, "upload matrix_set_faces " + SN
+          + "+0 12", "alloc matrix_set_faces 48 = " + SV, "upload matrix_set_faces " + SV + "+0 48",
+          "alloc matrix_set_faces 12 = " + SF, "upload matrix_set_faces " + SF + "+0 12",
           "alloc matrix_set_faces 32 = " + FC}, true);
   log.gridAsked.clear();
   double S[3] = {77.0, 77.0, 77.0};
   be->bc_gather(A, g + len, S);
   s.did("bc_gather launches BcGather with one segment per face on the grid of the runtime",
-      {"reduce bc_gather blocks=10 grid=5x64 partial=" + P12 + "+0 BcGather off=" + GO + "+0 node=" + GN + "+0 val=" + GV + "+0 X=" + G
+      {"reduce bc_gather blocks=10 grid=5x64 partial=" + P12 + "+0 BcGather off=" + GO + "+0 node=" + GN
+      + "+0 val=" + GV + "+0 X=" + G
               + "+120 ncomp=2 dof=3", "download bc_gather " + P12 + "+0 80"});
   check(S[0] == 15.0 && S[1] == 40.0 && S[2] == 77.0 && log.gridAsked.size() == 1 && log.gridAsked[0] == 2,
       "recording runtime: bc_gather asks for the grid of the longest gather list (2 entries) and returns one sum per face");
@@ -2086,7 +2138,8 @@ void test_spy_calls()
   be->bc_scatter(A, staged.data(), staged.data() + 2, w + 2 * len);
   s.did("bc_scatter copies coefficients and sums in one copy, then launches BcScatter over the 3 scatter entries",
       {"upload bc_scatter " + FC + "+0 32",
-          "launch bc_scatter blocks=1 n=3 BcScatter face=" + SF + "+0 node=" + SN + "+0 val=" + SV + "+0 coef=" + FC + "+0 S=" + FC
+          "launch bc_scatter blocks=1 n=3 BcScatter face=" + SF + "+0 node=" + SN + "+0 val=" + SV
+          + "+0 coef=" + FC + "+0 S=" + FC
               + "+16 Y=" + W + "+240 ncomp=2 dof=3"});
   check(log.sent_is(staged), "recording runtime: bc_scatter sends the coefficients of the faces, then their sums");
 
@@ -2117,7 +2170,8 @@ void test_spy_calls()
         "recording runtime: the staging buffer of the faces is released, then made with twice its size (8 values for 3 faces)");
     check(log.holding(faceOfEntry3) != "none" && log.holding(sNode3) != "none" && log.holding(gVal3) != "none"
         && log.holding(sVal3) != "none" && log.holding(gOff3) != "none" && lines.size() == 20,
-        "recording runtime: every list of the new faces was copied: 7 releases, 7 allocations and 6 copies", num(lines.size()) + " calls");
+        "recording runtime: every list of the new faces was copied: 7 releases, 7 allocations and 6 copies",
+        num(lines.size()) + " calls");
   }
   s.clean("the operations of one matrix");
 
@@ -2131,8 +2185,8 @@ void test_spy_calls()
       frees += (line.compare(0, 20, "free matrix_destroy ") == 0) ? 1 : 0;
     }
     check(frees == 15 && lines.size() == 15 && log.live() == before - 15,
-        "recording runtime: matrix_destroy releases the 15 arrays of the matrix and nothing else", num(frees) + " releases in "
-        + num(lines.size()) + " calls");
+        "recording runtime: matrix_destroy releases the 15 arrays of the matrix and nothing else",
+        num(frees) + " releases in " + num(lines.size()) + " calls");
   }
   be->shutdown();
   s.did("shutdown releases the two blocks of vectors and the two buffers of the back end",
@@ -2166,7 +2220,8 @@ void test_spy_sync()
   be->vec_zero(A, v);
   s.did("Options::sync: vec_zero waits after its fill", {"zero vec_zero " + V + "+0 48", "sync vec_zero"});
   be->axpy(A, 2.0, v, v + 6);
-  s.did("Options::sync: axpy waits after its launch", {"launch axpy blocks=1 n=6 Axpy a=2 x=" + V + "+0 y=" + V + "+48", "sync axpy"});
+  s.did("Options::sync: axpy waits after its launch",
+      {"launch axpy blocks=1 n=6 Axpy a=2 x=" + V + "+0 y=" + V + "+48", "sync axpy"});
   be->spmv(A, v, v + 12);
   {
     const std::vector<std::string> lines = s.calls();
@@ -2183,7 +2238,8 @@ void test_spy_sync()
   be->dot(A, v, v + 6);
   const std::string P = log.newest();
   s.did("Options::sync: dot waits after its launch, before it copies the partial sums",
-      {"alloc dot 8 = " + P, "reduce dot blocks=1 grid=1x256 partial=" + P + "+0 Dot u=" + V + "+0 v=" + V + "+48 n=6", "sync dot",
+      {"alloc dot 8 = " + P, "reduce dot blocks=1 grid=1x256 partial=" + P + "+0 Dot u=" + V + "+0 v=" + V
+      + "+48 n=6", "sync dot",
           "download dot " + P + "+0 8"});
   be->sync();
   s.did("Options::sync: sync() is one wait", {"sync sync"});
@@ -2240,8 +2296,13 @@ void test_spy_no_nodes()
     be->mdot(A, v, 3, v, out);
     s.did(d + "no operation on vectors without values calls the runtime", {});
     const Counters c = be->counters();
-    check(r == 0.0 && out[0] == 0.0 && out[1] == 0.0 && out[2] == 0.0 && c.launches == 0 && c.uploads == 0 && c.downloads == 0,
-        "recording runtime: " + d + "dot and mdot are 0, and nothing was counted");
+    check(r == 0.0 && out[0] == 0.0 && out[1] == 0.0 && out[2] == 0.0 && c.launches == 0
+        && c.uploads == 0 && c.downloads == 0, "recording runtime: " + d + "dot and mdot are 0, and nothing was counted");
+    // "It ... may be offset by whole vectors": with vectors of no values
+    // the only handle of the block is the one vec_create returned.
+    refused("spy", "vec_zero", "", "recording runtime: " + d
+        + "a handle one value after the handle of the vectors is refused",
+        [&]() { be->vec_zero(A, v + 1); });
     be->vec_destroy(v);
     be->matrix_destroy(A);
     s.did(d + "the block of the vectors is released, the matrix has nothing to release", {"free vec_destroy " + V});
@@ -2287,7 +2348,8 @@ void test_spy_failures()
     (allocation ? s.log.failAlloc : s.log.failUpload) = allocation ? k : k - 3;
     spy_fails("matrix_create passes on the error when its " + which + " fails", "matrix_create", [&]() { create(be); });
     const MemoryUse m = be->memory_use();
-    check(s.log.live() == 0 && m.matrices == 0, "recording runtime: matrix_create leaves no device memory behind when its " + which
+    check(s.log.live() == 0 && m.matrices == 0,
+        "recording runtime: matrix_create leaves no device memory behind when its " + which
         + " fails", num(s.log.live()) + " blocks, " + num(m.matrices) + " bytes");
     Matrix* A = nullptr;
     accepted("recording runtime: matrix_create works after its " + which + " failed", [&]() { A = create(be); });
@@ -2295,7 +2357,8 @@ void test_spy_failures()
       be->matrix_set_values(A, val.data());
       be->matrix_destroy(A);
     });
-    check(s.log.live() == 0, "recording runtime: after a failed " + which + " and a matrix made and destroyed nothing is left");
+    check(s.log.live() == 0, "recording runtime: after a failed " + which
+        + " and a matrix made and destroyed nothing is left");
     s.clean("matrix_create with a failing " + which);
   }
 
@@ -2307,13 +2370,23 @@ void test_spy_failures()
     halo(be, A);
     s.calls();
     s.log.failFree = 2;
-    spy_fails("matrix_destroy passes on the error of a release that fails", "matrix_destroy", [&]() { be->matrix_destroy(A); });
+    s.log.failFreeToo = 4;
+    std::string thrown;
+    try {
+      be->matrix_destroy(A);
+    } catch (const std::runtime_error& e) {
+      thrown = e.what();
+    }
     const std::vector<std::string> lines = s.calls();
     const MemoryUse m = be->memory_use();
     check(lines.size() == 8 && s.log.live() == 0 && m.matrices == 0 && m.work == 0,
-        "recording runtime: matrix_destroy releases the other 7 arrays of the matrix when the release of one fails",
+        "recording runtime: matrix_destroy releases the other 6 arrays of the matrix when the releases of two fail",
         num(lines.size()) + " releases, " + num(s.log.live()) + " blocks left");
-    refused("spy", "vec_len", "matrix", "recording runtime: a matrix whose destruction met a failing release is destroyed all the same",
+    check(lines.size() == 8 && thrown == "[fsils_dev spy] matrix_destroy: the test lets the release of "
+        + lines[1].substr(20) + " fail",
+        "recording runtime: matrix_destroy throws the error of the first of two releases that fail", thrown);
+    refused("spy", "vec_len", "matrix",
+        "recording runtime: a matrix whose destruction met a failing release is destroyed all the same",
         [&]() { be->vec_len(A); });
     accepted("recording runtime: shutdown after a release failed in matrix_destroy", [&]() { be->shutdown(); });
     s.clean("matrix_destroy with a failing release");
@@ -2329,18 +2402,21 @@ void test_spy_failures()
     be->dot(A, v, v);
     s.calls();
     s.log.failFree = 2;
-    bool first = false;
+    s.log.failFreeToo = 4;
+    std::string thrown;
     try {
       be->shutdown();
     } catch (const std::runtime_error& e) {
-      first = std::string(e.what()).find("[fsils_dev spy] shutdown: the test lets the release of") == 0;
+      thrown = e.what();
     }
     const std::vector<std::string> lines = s.calls();
     const MemoryUse m = be->memory_use();
-    check(first, "recording runtime: shutdown throws the error of the release that failed");
     check(lines.size() == 5 && s.log.live() == 0 && m.vectors == 0 && m.matrices == 0 && m.work == 0,
-        "recording runtime: shutdown releases the other 4 blocks when the release of one fails", num(lines.size()) + " releases, "
-        + num(s.log.live()) + " blocks left");
+        "recording runtime: shutdown releases the other 3 blocks when the releases of two fail",
+        num(lines.size()) + " releases, " + num(s.log.live()) + " blocks left");
+    check(lines.size() == 5 && thrown == "[fsils_dev spy] shutdown: the test lets the release of "
+        + lines[1].substr(14) + " fail",
+        "recording runtime: shutdown throws the error of the first of two releases that fail", thrown);
     refused("spy", "vec_zero", "shut down", "recording runtime: the back end is shut down although a release failed",
         [&]() { be->vec_zero(A, v); });
     s.be.reset();
@@ -2357,7 +2433,8 @@ void test_spy_failures()
     s.calls();
     s.log.failFree = 1;
     accepted("recording runtime: the destructor does not throw when a release fails", [&]() { s.be.reset(); });
-    check(s.calls().size() == 4 && s.log.live() == 0, "recording runtime: the destructor releases the other 3 blocks when the release of one fails");
+    check(s.calls().size() == 4 && s.log.live() == 0,
+        "recording runtime: the destructor releases the other 3 blocks when the release of one fails");
   }
 
   // A buffer that cannot grow: it was released first, and the back end
@@ -2372,16 +2449,19 @@ void test_spy_failures()
     be->dot(A, v, v);
     s.calls();
     s.log.failAlloc = 1;
-    spy_fails("maxpy passes on the error when its buffer of coefficients cannot grow", "maxpy", [&]() { be->maxpy(A, v, 3, coef, v + 36); });
+    spy_fails("maxpy passes on the error when its buffer of coefficients cannot grow", "maxpy",
+        [&]() { be->maxpy(A, v, 3, coef, v + 36); });
     MemoryUse m = be->memory_use();
-    check(m.work == 8, "recording runtime: the buffer of coefficients that could not grow is gone, the partial sum is still there",
+    check(m.work == 8,
+        "recording runtime: the buffer of coefficients that could not grow is gone, the partial sum is still there",
         num(m.work) + " bytes of work memory");
     s.calls();
-    accepted("recording runtime: maxpy works again after its buffer could not grow", [&]() { be->maxpy(A, v, 1, coef, v + 36); });
+    accepted("recording runtime: maxpy works again after its buffer could not grow",
+        [&]() { be->maxpy(A, v, 1, coef, v + 36); });
     {
       const std::vector<std::string> lines = s.calls();
-      check(lines.size() == 3 && lines[0].compare(0, 14, "alloc maxpy 8 ") == 0, "recording runtime: maxpy then makes a new buffer",
-          lines.empty() ? "" : lines[0]);
+      check(lines.size() == 3 && lines[0].compare(0, 14, "alloc maxpy 8 ") == 0,
+          "recording runtime: maxpy then makes a new buffer", lines.empty() ? "" : lines[0]);
     }
     s.log.failAlloc = 1;
     spy_fails("mdot passes on the error when its buffer of partial sums cannot grow", "mdot", [&]() {
@@ -2389,14 +2469,17 @@ void test_spy_failures()
       be->mdot(A, v, 3, v + 36, out);
     });
     m = be->memory_use();
-    check(m.work == 8, "recording runtime: the buffer of partial sums that could not grow is gone", num(m.work) + " bytes of work memory");
+    check(m.work == 8, "recording runtime: the buffer of partial sums that could not grow is gone", num(m.work)
+        + " bytes of work memory");
     double r = 0.0;
-    accepted("recording runtime: dot works again after the buffer of partial sums could not grow", [&]() { r = be->dot(A, v, v); });
+    accepted("recording runtime: dot works again after the buffer of partial sums could not grow",
+        [&]() { r = be->dot(A, v, v); });
     check(r == 1.0, "recording runtime: and returns its partial sum");
     s.log.failReduce = 1;
     spy_fails("dot passes on the error of a reduction that fails", "dot", [&]() { be->dot(A, v, v); });
     accepted("recording runtime: dot works again after a reduction failed", [&]() { r = be->dot(A, v, v); });
-    accepted("recording runtime: shutdown after buffers could not grow (nothing is released twice)", [&]() { be->shutdown(); });
+    accepted("recording runtime: shutdown after buffers could not grow (nothing is released twice)",
+        [&]() { be->shutdown(); });
     check(s.log.live() == 0, "recording runtime: nothing is left after that shutdown");
     s.clean("buffers that cannot grow");
   }
@@ -2418,14 +2501,16 @@ void test_spy_failures()
       const std::vector<int> haloOff2 = {0, 2, 4, 5};
       const std::vector<int> haloPos2 = {1, 4, 0, 2, 3};
       s.log.failAlloc = k;
-      spy_fails("matrix_set_halo passes on the error when allocation " + num(k) + " of longer lists fails", "matrix_set_halo",
+      spy_fails("matrix_set_halo passes on the error when allocation " + num(k)
+          + " of longer lists fails", "matrix_set_halo",
           [&]() { be->matrix_set_halo(A, 5, packNode2.data(), 3, haloNode2.data(), haloOff2.data(), haloPos2.data()); });
       s.calls();
       accepted("recording runtime: halo_pack and halo_unpack_add are accepted after matrix_set_halo failed", [&]() {
         be->halo_pack(A, v, buf);
         be->halo_unpack_add(A, buf, v);
       });
-      s.did("after allocation " + num(k) + " of matrix_set_halo failed the half-sent lists are not used: nothing is launched", {});
+      s.did("after allocation " + num(k)
+          + " of matrix_set_halo failed the half-sent lists are not used: nothing is launched", {});
       accepted("recording runtime: matrix_set_halo works after allocation " + num(k) + " failed", [&]() { halo(be, A); });
       s.calls();
       be->halo_pack(A, v, buf);
@@ -2439,7 +2524,8 @@ void test_spy_failures()
     const std::vector<double> gVal2 = {0.5, 0.25, -0.5, 1.5, 2.5, 3.5, 4.5, 5.5};
     const std::vector<double> sVal2 = {0.75, -0.25, 4.5, 5.5, 6.5, 7.5};
     s.log.failAlloc = k;
-    spy_fails("matrix_set_faces passes on the error when allocation " + num(k) + " of longer lists fails", "matrix_set_faces", [&]() {
+    spy_fails("matrix_set_faces passes on the error when allocation " + num(k) + " of longer lists fails",
+        "matrix_set_faces", [&]() {
       be->matrix_set_faces(A, 2, 2, gOff2.data(), gNode2.data(), gVal2.data(), sOff2.data(), sNode2.data(), sVal2.data());
     });
     s.calls();
@@ -2448,7 +2534,8 @@ void test_spy_failures()
       be->bc_gather(A, v, S);
       be->bc_scatter(A, S, S, v);
     });
-    s.did("after allocation " + num(k) + " of matrix_set_faces failed the half-sent lists are not used: nothing is launched", {});
+    s.did("after allocation " + num(k)
+        + " of matrix_set_faces failed the half-sent lists are not used: nothing is launched", {});
     accepted("recording runtime: matrix_set_faces works after allocation " + num(k) + " failed", [&]() { faces(be, A); });
     s.calls();
     be->bc_gather(A, v, S);
@@ -2485,7 +2572,8 @@ void test_spy_huge()
   Backend* be = s.be.get();
   SpyLog& log = s.log;
   Matrix* A = nullptr;
-  if (!accepted(name + ": matrix_create accepts the structure", [&]() { A = be->matrix_create(4, nNo, mynNo, nnz, rowPtr.get(), colPtr.get()); })) {
+  if (!accepted(name + ": matrix_create accepts the structure",
+      [&]() { A = be->matrix_create(4, nNo, mynNo, nnz, rowPtr.get(), colPtr.get()); })) {
     return;
   }
   const std::string K = log.newest();
@@ -2496,7 +2584,8 @@ void test_spy_huge()
   s.did("2^29 + 3 nodes: matrix_set_values copies 16*nnz values", {"upload matrix_set_values " + K + "+0 17179869824"});
   MemoryUse m = be->memory_use();
   const size_t len = be->vec_len(A);
-  check(len == 2147483660ull && m.matrices == 22011708076ull, name + ": a vector has 4*(2^29 + 3) values, the matrix 22011708076 bytes",
+  check(len == 2147483660ull && m.matrices == 22011708076ull, name
+      + ": a vector has 4*(2^29 + 3) values, the matrix 22011708076 bytes",
       num(len) + " values, " + num(m.matrices) + " bytes");
 
   double* v = be->vec_create(A, 3);
@@ -2510,19 +2599,22 @@ void test_spy_huge()
       {"launch axpy blocks=8388609 n=2147483660 Axpy a=1.5 x=" + V + "+0 y=" + V + "+34359738560"});
   be->spmv(A, v + len, v);
   s.did("2^29 + 3 nodes: spmv covers 536870915 rows with 2097153 blocks",
-      {"launch spmv blocks=2097153 n=536870915 SpmvBsr4 rp=B0+0 cp=B1+0 K=" + K + "+0 U=" + V + "+17179869280 KU=" + V + "+0"});
+      {"launch spmv blocks=2097153 n=536870915 SpmvBsr4 rp=B0+0 cp=B1+0 K=" + K + "+0 U=" + V
+      + "+17179869280 KU=" + V + "+0"});
   const std::vector<double> coef = {0.5, -0.25};
   be->maxpy(A, v, 2, coef.data(), v + 2 * len);
   const std::string Cf = log.newest();
   s.did("2^29 + 3 nodes: maxpy over two vectors of 2147483660 values",
       {"alloc maxpy 16 = " + Cf, "upload maxpy " + Cf + "+0 16",
-          "launch maxpy blocks=8388609 n=2147483660 Maxpy U=" + V + "+0 coef=" + Cf + "+0 w=" + V + "+34359738560 len=2147483660 count=2"});
+          "launch maxpy blocks=8388609 n=2147483660 Maxpy U=" + V + "+0 coef=" + Cf + "+0 w=" + V
+          + "+34359738560 len=2147483660 count=2"});
 
   // Reductions over the 4*(2^29 + 1) owned values: 512 blocks per segment.
   double r = be->dot(A, v, v + len);
   const std::string P = log.newest();
   s.did("2^29 + 3 nodes: dot runs on 512 blocks and copies 512 partial sums back",
-      {"alloc dot 4096 = " + P, "reduce dot blocks=512 grid=512x256 partial=" + P + "+0 Dot u=" + V + "+0 v=" + V + "+17179869280 n=2147483652",
+      {"alloc dot 4096 = " + P, "reduce dot blocks=512 grid=512x256 partial=" + P + "+0 Dot u=" + V + "+0 v=" + V
+      + "+17179869280 n=2147483652",
           "download dot " + P + "+0 4096"});
   check(r == 131328.0 && log.gridAsked.size() == 1 && log.gridAsked[0] == 2147483652ull,
       name + ": dot asks for the grid of 2147483652 terms and adds its 512 partial sums", spy_real(r));
@@ -2535,14 +2627,15 @@ void test_spy_huge()
   const std::string P2 = log.newest();
   s.did("2^29 + 3 nodes: mdot with 251 vectors runs on 128512 blocks",
       {"alloc vec_create 4312147189280 = " + B, "free mdot " + P, "alloc mdot 1028096 = " + P2,
-          "reduce mdot blocks=128512 grid=512x256 partial=" + P2 + "+0 Mdot U=" + B + "+0 w=" + V + "+0 len=2147483660 n=2147483652",
-          "download mdot " + P2 + "+0 1028096"});
+          "reduce mdot blocks=128512 grid=512x256 partial=" + P2 + "+0 Mdot U=" + B + "+0 w=" + V
+          + "+0 len=2147483660 n=2147483652", "download mdot " + P2 + "+0 1028096"});
   size_t wrong = 0;
   for (size_t j = 0; j < 251; j++) {
     // The partial sums of the blocks 512*j .. 512*j + 511 are their numbers plus one.
     wrong += (out[j] == static_cast<double>(512 * 512 * j + 131328)) ? 0 : 1;
   }
-  check(wrong == 0 && out[251] == 77.0, name + ": mdot adds, for each of the 251 vectors, the partial sums of its own 512 blocks",
+  check(wrong == 0 && out[251] == 77.0, name
+      + ": mdot adds, for each of the 251 vectors, the partial sums of its own 512 blocks",
       num(wrong) + " results are wrong");
 
   // 2^22 segments with 512 blocks each are 2^31 blocks: one more than a
@@ -2550,24 +2643,23 @@ void test_spy_huge()
   double* many = nullptr;
   accepted(name + ": 2^22 vectors (2^56 bytes) are asked of the runtime", [&]() { many = be->vec_create(A, 4194304); });
   s.calls();
-  refused("spy", "mdot", "", name + ": mdot with 2^22 vectors would need 2^31 blocks, more than a grid has, and is refused",
-      [&]() { be->mdot(A, many, 4194304, v, nullptr); });
-  refused("spy", "mdot", "null", name + ": mdot with 2^22 vectors and no array for the results is refused",
-      [&]() { be->mdot(A, many, 4194304, v, nullptr); });
   {
-    std::vector<double> one(1, 77.0);
-    bool thrown = false;
-    try {
-      // Refused before anything is written: the array of the results is
-      // far too short for an mdot that would run.
-      be->mdot(A, many, 4194304, v, one.data());
-    } catch (const std::exception&) {
-      thrown = true;
-    }
+    std::vector<double> results(4194304, 77.0);
+    refused("spy", "mdot", "blocks", name
+        + ": mdot with 2^22 vectors would need 2^31 blocks, one more than a grid has: it is "
+        "refused, and the error names the back end and the operation",
+        [&]() { be->mdot(A, many, 4194304, v, results.data()); });
     const std::vector<std::string> lines = s.calls();
-    check(thrown && lines.empty() && one[0] == 77.0, name + ": the refused mdot has asked the runtime for nothing and has written no result",
-        num(lines.size()) + " calls");
+    check(lines.empty() && results[0] == 77.0 && results[4194303] == 77.0, name
+        + ": the refused mdot has asked the runtime for nothing and has written no result", num(lines.size()) + " calls");
+    log.gridAsked.clear();
   }
+  // 2^31 - 1 vectors of 2^31 values: their bytes do not fit into 64 bits.
+  check_throws([&]() { be->maxpy(A, many, 2147483647, coef.data(), v); }, "[fsils_dev|maxpy",
+      name + ": maxpy with 2^31 - 1 vectors, whose bytes 64 bits cannot count, is refused");
+  check_throws([&]() { be->mdot(A, many, 2147483647, v, nullptr); }, "[fsils_dev|mdot",
+      name + ": mdot with 2^31 - 1 vectors, whose bytes 64 bits cannot count, is refused");
+  s.did("2^29 + 3 nodes: the refused maxpy and mdot have asked the runtime for nothing", {});
   m = be->memory_use();
   check(m.vectors == (3 + 251 + 4194304) * len * sizeof(double) && m.work == 16 + 1028096, name
       + ": memory_use adds up the bytes of all vectors and of the two buffers", num(m.vectors) + " and " + num(m.work));
@@ -2728,9 +2820,10 @@ void test_matrices(Pass& pass)
     meter.advanced(0, 1, 0, "matrix_set_values, " + where + ": one copy to the device");
     now = be->memory_use();
     check(now.matrices - before.matrices == bytes, "matrix_set_values, " + where + ": takes no further device memory");
-    refused(pass, "matrix_set_values", "null", "matrix_set_values, dof " + num(dof) + ": null values for a matrix with blocks are refused",
-        [&]() { be->matrix_set_values(A, nullptr); });
-    accepted("matrix_destroy, " + where + ": a null matrix is accepted and nothing happens", [&]() { be->matrix_destroy(nullptr); });
+    refused(pass, "matrix_set_values", "null", "matrix_set_values, dof " + num(dof)
+        + ": null values for a matrix with blocks are refused", [&]() { be->matrix_set_values(A, nullptr); });
+    accepted("matrix_destroy, " + where + ": a null matrix is accepted and nothing happens",
+        [&]() { be->matrix_destroy(nullptr); });
     now = be->memory_use();
     check(now.matrices - before.matrices == bytes, "matrix_destroy, " + where + ": destroying null releases nothing");
     be->matrix_destroy(A);
@@ -2738,9 +2831,10 @@ void test_matrices(Pass& pass)
     check(now.matrices == before.matrices && now.vectors == before.vectors && now.work == before.work,
         "matrix_destroy, " + where + ": the device memory of the matrix is given back",
         num(now.matrices) + " bytes of matrices are left, " + num(before.matrices) + " before");
-    refused(pass, "matrix_destroy", "destroyed", "matrix_destroy, dof " + num(dof) + ": a matrix that was destroyed before is refused",
-        [&]() { be->matrix_destroy(A); });
-    refused(pass, "vec_len", "destroyed", "vec_len, dof " + num(dof) + ": a destroyed matrix is refused", [&]() { be->vec_len(A); });
+    refused(pass, "matrix_destroy", "destroyed", "matrix_destroy, dof " + num(dof)
+        + ": a matrix that was destroyed before is refused", [&]() { be->matrix_destroy(A); });
+    refused(pass, "vec_len", "destroyed", "vec_len, dof " + num(dof) + ": a destroyed matrix is refused",
+        [&]() { be->vec_len(A); });
 
     // Structures at the edge of what is valid.
     struct Edge
@@ -2791,7 +2885,8 @@ void test_matrices(Pass& pass)
     Matrix* F = other->matrix_create(3, ok.nNo, ok.mynNo, ok.nnz, ok.rowPtr.data(), ok.colPtr.data());
     refused(pass, "matrix_destroy", "another back end", "matrix_destroy: the matrix of another back end is refused",
         [&]() { be->matrix_destroy(F); });
-    refused(pass, "vec_len", "another back end", "vec_len: the matrix of another back end is refused", [&]() { be->vec_len(F); });
+    refused(pass, "vec_len", "another back end", "vec_len: the matrix of another back end is refused",
+        [&]() { be->vec_len(F); });
     refused(pass, "vec_create", "another back end", "vec_create: the matrix of another back end is refused",
         [&]() { be->vec_destroy(be->vec_create(F, 1)); });
     accepted("matrix_destroy" + tag + ": the back end that made the matrix still destroys it after another one refused",
@@ -2817,7 +2912,8 @@ void test_vectors(Pass& pass)
     Matrix* A = be->matrix_create(M.dof, M.nNo, M.mynNo, M.nnz, M.rowPtr.data(), M.colPtr.data());
     const size_t len = be->vec_len(A);
     const size_t vecBytes = len * sizeof(double);
-    check(len == static_cast<size_t>(dof) * 5, "vec_len, dof " + num(dof) + ", 5 nodes" + tag + ": " + num(dof * 5) + " values");
+    check(len == static_cast<size_t>(dof) * 5, "vec_len, dof " + num(dof) + ", 5 nodes" + tag + ": "
+        + num(dof * 5) + " values");
 
     refused(pass, "vec_create", "", "vec_create, dof " + num(dof) + ": a request for no vectors is refused",
         [&]() { be->vec_destroy(be->vec_create(A, 0)); });
@@ -2826,7 +2922,8 @@ void test_vectors(Pass& pass)
     Meter meter(be);
     double* d = be->vec_create(A, 4);
     check(d != nullptr, "vec_create, dof " + num(dof) + tag + ": four vectors, the handle is not null");
-    meter.advanced(0, 0, 0, "vec_create, dof " + num(dof) + tag + ": nothing is launched or copied (the contents are undefined)");
+    meter.advanced(0, 0, 0, "vec_create, dof " + num(dof) + tag
+        + ": nothing is launched or copied (the contents are undefined)");
     MemoryUse now = be->memory_use();
     check(now.vectors - before.vectors == 4 * vecBytes && now.matrices == before.matrices && now.work == before.work,
         "memory_use, dof " + num(dof) + tag + ": four vectors take 4*dof*nNo*8 bytes of vector memory and nothing else",
@@ -2834,7 +2931,8 @@ void test_vectors(Pass& pass)
 
     if (!pass.cuda) {
       check(reinterpret_cast<std::uintptr_t>(d) >= HOST_FIRST_HANDLE,
-          "vec_create, dof " + num(dof) + tag + ": the handle of the host back end is a number from 0x0060000000000000 upward");
+          "vec_create, dof " + num(dof) + tag
+          + ": the handle of the host back end is a number from 0x0060000000000000 upward");
       bool allNaN = true;
       std::vector<double> h(len);
       for (size_t j = 0; j < 4; j++) {
@@ -2854,7 +2952,8 @@ void test_vectors(Pass& pass)
     for (size_t j = 0; j < 4; j++) {
       be->vec_upload(A, d + j * len, data.data() + j * len);
     }
-    meter.advanced(0, 4, 0, "vec_upload, dof " + num(dof) + tag + ": one copy to the device per vector, nothing is launched");
+    meter.advanced(0, 4, 0, "vec_upload, dof " + num(dof) + tag
+        + ": one copy to the device per vector, nothing is launched");
     auto fetch = [&](bool& guards) {
       std::vector<double> all(4 * len);
       for (size_t j = 0; j < 4; j++) {
@@ -2868,7 +2967,8 @@ void test_vectors(Pass& pass)
     bool guards = true;
     compare(pass, where, "four vectors of one block come back as they were sent", data, fetch(guards));
     check(guards, "vec_download, dof " + num(dof) + tag + ": writes vec_len values and nothing around them");
-    meter.advanced(0, 0, 4, "vec_download, dof " + num(dof) + tag + ": one copy to the host per vector, nothing is launched");
+    meter.advanced(0, 0, 4, "vec_download, dof " + num(dof) + tag
+        + ": one copy to the host per vector, nothing is launched");
 
     be->vec_zero(A, d + 2 * len);
     meter.advanced(1, 0, 0, "vec_zero, dof " + num(dof) + tag + ": one launch (a fill), no copy");
@@ -2888,22 +2988,26 @@ void test_vectors(Pass& pass)
     // Destroying.
     accepted("vec_destroy, dof " + num(dof) + tag + ": a null handle is accepted and nothing happens",
         [&]() { be->vec_destroy(nullptr); });
-    refused(pass, "vec_destroy", "", "vec_destroy, dof " + num(dof) + ": the handle of the second vector of a block is refused",
+    refused(pass, "vec_destroy", "", "vec_destroy, dof " + num(dof)
+        + ": the handle of the second vector of a block is refused",
         [&]() { be->vec_destroy(d + len); });
     refused(pass, "vec_destroy", "", "vec_destroy, dof " + num(dof) + ": a handle one value into a block is refused",
         [&]() { be->vec_destroy(d + 1); });
     if (!pass.cuda) {
-      refused(pass, "vec_destroy", "", "vec_destroy, dof " + num(dof) + ": the handle one vector past the end of a block is refused",
+      refused(pass, "vec_destroy", "", "vec_destroy, dof " + num(dof)
+          + ": the handle one vector past the end of a block is refused",
           [&]() { be->vec_destroy(d + 4 * len); });
     }
     now = be->memory_use();
-    check(now.vectors - before.vectors == 4 * vecBytes, "vec_destroy, dof " + num(dof) + tag + ": a refused request releases nothing");
+    check(now.vectors - before.vectors == 4 * vecBytes, "vec_destroy, dof " + num(dof) + tag
+        + ": a refused request releases nothing");
     compare(pass, where, "the vectors are untouched by refused requests to destroy them", data, fetch(guards));
     be->vec_destroy(d);
     now = be->memory_use();
     check(now.vectors == before.vectors, "vec_destroy, dof " + num(dof) + tag + ": the vector memory is given back",
         num(now.vectors) + " bytes are left, " + num(before.vectors) + " before");
-    refused(pass, "vec_destroy", "", "vec_destroy, dof " + num(dof) + ": a second time is refused", [&]() { be->vec_destroy(d); });
+    refused(pass, "vec_destroy", "", "vec_destroy, dof " + num(dof) + ": a second time is refused",
+        [&]() { be->vec_destroy(d); });
     {
       std::vector<double> h(len);
       refused(pass, "vec_download", "", "vec_download, dof " + num(dof) + ": a destroyed vector is refused",
@@ -2919,7 +3023,8 @@ void test_vectors(Pass& pass)
       const std::uintptr_t uq = reinterpret_cast<std::uintptr_t>(q);
       check(uq > up + 2 * vecBytes, "vec_create, dof " + num(dof) + tag
           + ": on the host back end two blocks never touch (the handle after a block is not the next block)");
-      refused(pass, "vec_zero", "", "vec_zero, dof " + num(dof) + ": the handle one vector past the end of a block is refused",
+      refused(pass, "vec_zero", "", "vec_zero, dof " + num(dof)
+          + ": the handle one vector past the end of a block is refused",
           [&]() { be->vec_zero(A, p + 2 * len); });
     }
     {
@@ -2953,7 +3058,8 @@ void test_vectors(Pass& pass)
     const MemoryUse before = be->memory_use();
     double* z = be->vec_create(A, 3);
     double* y = be->vec_create(A, 1);
-    check(z != nullptr && y != nullptr && z != y, "vec_create, " + where + ": vectors without values still have handles of their own");
+    check(z != nullptr && y != nullptr && z != y, "vec_create, " + where
+        + ": vectors without values still have handles of their own");
     MemoryUse now = be->memory_use();
     check(now.vectors - before.vectors == 2 * sizeof(double), "memory_use, " + where
         + ": a block of vectors without values holds one value (the device is never asked for 0 bytes)",
@@ -2965,10 +3071,12 @@ void test_vectors(Pass& pass)
       be->vec_download(A, nullptr, z);
     });
     meter.advanced(0, 0, 0, "vec_zero, vec_upload, vec_download, " + where + ": nothing is launched or copied");
-    refused(pass, "vec_zero", "", "vec_zero, dof " + num(dof) + ", no nodes: a handle one value after the vector is refused "
-        "(a vector without values has no handle but its own)", [&]() { be->vec_zero(A, z + 1); });
+    refused(pass, "vec_zero", "", "vec_zero, dof " + num(dof)
+        + ", no nodes: a handle two values after the vector is refused",
+        [&]() { be->vec_zero(A, z + 2); });
     be->vec_destroy(z);
-    refused(pass, "vec_zero", "", "vec_zero, dof " + num(dof) + ", no nodes: a destroyed vector is refused", [&]() { be->vec_zero(A, z); });
+    refused(pass, "vec_zero", "", "vec_zero, dof " + num(dof) + ", no nodes: a destroyed vector is refused",
+        [&]() { be->vec_zero(A, z); });
     be->vec_destroy(y);
     now = be->memory_use();
     check(now.vectors == before.vectors, "vec_destroy, " + where + ": the vector memory is given back");
@@ -3003,7 +3111,8 @@ void test_operations(Pass& pass, const HostMatrix& M, const bool big, const std:
 
   Meter meter(be);
   Matrix* A = be->matrix_create(M.dof, M.nNo, M.mynNo, M.nnz, M.rowPtr.data(), M.colPtr.data());
-  meter.advanced(0, (M.nNo > 0 ? 1 : 0) + (M.nnz > 0 ? 1 : 0), 0, title("matrix_create", "rowPtr and colPtr are copied, nothing is launched"));
+  meter.advanced(0, (M.nNo > 0 ? 1 : 0) + (M.nnz > 0 ? 1 : 0), 0,
+      title("matrix_create", "rowPtr and colPtr are copied, nothing is launched"));
   check(be->vec_len(A) == len, title("vec_len", "dof*nNo values"), num(be->vec_len(A)));
 
   //------
@@ -3107,7 +3216,8 @@ void test_operations(Pass& pass, const HostMatrix& M, const bool big, const std:
       }
       v.same(pass, "div" + at, "x = x / a, a division and not a multiplication with 1/a");
       if (len >= 100) {
-        check(differs > 0, title("div", "the data of the test tell x/a from x*(1/a)"), num(differs) + " of " + num(len) + " values");
+        check(differs > 0, title("div", "the data of the test tell x/a from x*(1/a)"), num(differs) + " of "
+            + num(len) + " values");
       }
       be->div(A, a, v.vec(last));
       for (size_t t = 0; t < len; t++) {
@@ -3156,7 +3266,8 @@ void test_operations(Pass& pass, const HostMatrix& M, const bool big, const std:
           v.host(iw)[t] = v.host(iw)[t] + coef[j] * v.host(1 + j)[t];
         }
       }
-      v.same(pass, "maxpy" + at, num(count) + " vectors: w = w + sum of coef[j] U_j, added one by one; the other vectors unchanged");
+      v.same(pass, "maxpy" + at, num(count)
+          + " vectors: w = w + sum of coef[j] U_j, added one by one; the other vectors unchanged");
       for (size_t j = 0; j < count; j++) {
         be->axpy(A, coef[j], single.vec(1 + j), single.vec(iw));
       }
@@ -3199,9 +3310,11 @@ void test_operations(Pass& pass, const HostMatrix& M, const bool big, const std:
       }
       Meter m(be);
       const double got = be->dot(A, v.vec(o.i), v.vec(o.j));
-      m.advanced(reduce, 0, reduce, title("dot", std::string(o.name) + ": one launch and one copy of the partial sums, none without owned values"));
+      m.advanced(reduce, 0, reduce,
+          title("dot", std::string(o.name) + ": one launch and one copy of the partial sums, none without owned values"));
       const double ref = reference_dot(pass, v.host(o.i), v.host(o.j), owned);
-      compare(pass, "dot" + at, std::string(o.name) + ", the dof*mynNo values of the owned nodes and no others", &ref, &got, 1);
+      compare(pass, "dot" + at, std::string(o.name)
+          + ", the dof*mynNo values of the owned nodes and no others", &ref, &got, 1);
     }
     v.same(pass, "dot" + at, "the vectors are unchanged");
   }
@@ -3233,7 +3346,8 @@ void test_operations(Pass& pass, const HostMatrix& M, const bool big, const std:
       for (size_t j = 0; j < count; j++) {
         ref[j] = reference_dot(pass, v.host(j), v.host(most), owned);
       }
-      compare(pass, "mdot" + at, num(count) + " vectors: out[j] = U_j . w over the owned values; nothing written beyond 'count' results",
+      compare(pass, "mdot" + at, num(count)
+          + " vectors: out[j] = U_j . w over the owned values; nothing written beyond 'count' results",
           ref, out);
       std::vector<double> single(most + 2, 77.0);
       for (size_t j = 0; j < count; j++) {
@@ -3290,7 +3404,8 @@ void test_mdot_many(Pass& pass)
       for (size_t j = 0; j < count; j++) {
         ref[j] = reference_dot(pass, v.host(j), v.host(count), owned);
       }
-      compare(pass, "mdot, 251 vectors, " + M.tag, "out[j] = U_j . w over the owned values; nothing written beyond", ref, out);
+      compare(pass, "mdot, 251 vectors, " + M.tag,
+          "out[j] = U_j . w over the owned values; nothing written beyond", ref, out);
     }
     be->matrix_destroy(A);
   }
@@ -3387,46 +3502,49 @@ std::vector<HaloCase> invalid_halos()
     cases.back().part = part;
     return cases.back();
   };
+  // 'part' is what the error has to say, so that the rule that spoke is
+  // the rule the case is about.
   {
-    HaloCase& c = add("-1 buffer positions", "sizes");
+    HaloCase& c = add("-1 buffer positions", "invalid sizes nPack = -1");
     c.nPack = -1;
     c.nHalo = 0;
   }
-  add("-1 halo nodes", "sizes").nHalo = -1;
-  add("more halo nodes than buffer positions", "sizes").nHalo = 5;
-  add("buffer positions but no halo node", "sizes").nHalo = 0;
-  add("packNode is null", "null").nullList = 0;
-  add("haloNode is null", "null").nullList = 1;
-  add("haloOff is null", "null").nullList = 2;
-  add("haloPos is null", "null").nullList = 3;
-  add("buffer position 1 is for node -1", "position 1").packNode = {5, -1, 5, 9};
-  add("buffer position 3 is for node 300 of 300", "position 3").packNode = {5, 6, 5, 300};
-  add("the positions of the first halo node start at 1", "from 1").haloOff = {1, 2, 3, 4};
-  add("the positions of the halo nodes end at 3 of 4", "to 3").haloOff = {0, 2, 3, 3};
-  add("the positions of the halo nodes end at 5 of 4", "to 5").haloOff = {0, 2, 3, 5};
-  add("halo node -1", "node -1").haloNode = {5, 6, -1};
-  add("halo node 300 of 300", "node 300").haloNode = {5, 6, 300};
+  add("-1 halo nodes", "invalid sizes nPack = 4, nHalo = -1").nHalo = -1;
+  add("more halo nodes than buffer positions", "invalid sizes nPack = 4, nHalo = 5").nHalo = 5;
+  add("buffer positions but no halo node", "invalid sizes nPack = 4, nHalo = 0").nHalo = 0;
+  add("packNode is null", "list is null").nullList = 0;
+  add("haloNode is null", "list is null").nullList = 1;
+  add("haloOff is null", "list is null").nullList = 2;
+  add("haloPos is null", "list is null").nullList = 3;
+  add("buffer position 1 is for node -1", "buffer position 1 is for node -1").packNode = {5, -1, 5, 9};
+  add("buffer position 3 is for node 300 of 300", "buffer position 3 is for node 300").packNode = {5, 6, 5, 300};
+  add("the positions of the first halo node start at 1", "run from 1 to 4").haloOff = {1, 2, 3, 4};
+  add("the positions of the halo nodes end at 3 of 4", "run from 0 to 3").haloOff = {0, 2, 3, 3};
+  add("the positions of the halo nodes end at 5 of 4", "run from 0 to 5").haloOff = {0, 2, 3, 5};
+  add("halo node -1", "halo node -1 is outside").haloNode = {5, 6, -1};
+  add("halo node 300 of 300", "halo node 300 is outside").haloNode = {5, 6, 300};
   {
-    HaloCase& c = add("a halo node listed twice, each time with one of its positions", "twice");
+    HaloCase& c = add("a halo node listed twice, each time with one of its positions", "halo node 5 is listed twice");
     c.nHalo = 4;
     c.haloNode = {5, 6, 5, 9};
     c.haloOff = {0, 1, 2, 3, 4};
     c.haloPos = {0, 1, 2, 3};
   }
   {
-    HaloCase& c = add("a halo node without a position", "node 6");
+    HaloCase& c = add("a halo node without a position", "halo node 6 has the positions 2 to 2");
     c.packNode = {5, 5, 9, 9};
     c.haloOff = {0, 2, 2, 4};
     c.haloPos = {0, 1, 2, 3};
   }
-  add("the positions of a halo node run backwards", "node 6").haloOff = {0, 3, 2, 4};
-  add("the positions of a halo node run past the end of the buffer", "node 5").haloOff = {0, 5, 3, 4};
-  add("a halo node reads buffer position -1", "position -1").haloPos = {0, 2, -1, 3};
-  add("a halo node reads buffer position 4 of 4", "position 4").haloPos = {0, 2, 1, 4};
-  add("a halo node reads the buffer position of another node", "belongs to node 6").haloPos = {0, 1, 2, 3};
-  add("the buffer positions of a halo node descend", "ascending").haloPos = {2, 0, 1, 3};
+  add("the positions of a halo node run backwards", "halo node 6 has the positions 2 to 1").haloOff = {0, 2, 1, 4};
+  add("the positions of a halo node run past the end of the buffer",
+      "halo node 5 has the positions 0 to 5").haloOff = {0, 5, 3, 4};
+  add("a halo node reads buffer position -1", "reads buffer position -1 of 4").haloPos = {0, 2, -1, 3};
+  add("a halo node reads buffer position 4 of 4", "reads buffer position 4 of 4").haloPos = {0, 2, 1, 4};
+  add("a halo node reads the buffer position of another node", "position 1, which belongs to node 6").haloPos = {0, 1, 2, 3};
+  add("the buffer positions of a halo node descend", "halo node 5 are not ascending").haloPos = {2, 0, 1, 3};
   {
-    HaloCase& c = add("a halo node reads one buffer position twice", "ascending");
+    HaloCase& c = add("a halo node reads one buffer position twice", "halo node 5 are not ascending");
     c.packNode = {5, 5, 6, 9};
     c.haloPos = {0, 0, 2, 3};
   }
@@ -3464,12 +3582,14 @@ void test_halo(Pass& pass)
       // No lists yet: nothing to pack.
       {
         Meter m(be);
-        accepted("halo_pack and halo_unpack_add" + d + ", " + pass.tag + ": accepted before any lists were sent, also with null buffers",
+        accepted("halo_pack and halo_unpack_add" + d + ", " + pass.tag
+            + ": accepted before any lists were sent, also with null buffers",
             [&]() {
               be->halo_pack(A, v.vec(1), nullptr);
               be->halo_unpack_add(A, nullptr, v.vec(1));
             });
-        m.advanced(0, 0, 0, "halo_pack and halo_unpack_add" + d + ", " + pass.tag + ": without lists nothing is launched or copied");
+        m.advanced(0, 0, 0, "halo_pack and halo_unpack_add" + d + ", " + pass.tag
+            + ": without lists nothing is launched or copied");
         v.same(pass, "halo_unpack_add" + d + ", no lists", "the vectors are unchanged");
       }
 
@@ -3482,19 +3602,22 @@ void test_halo(Pass& pass)
       bool first = true;
       size_t ordered = 0;
       for (const Size& z : sizes) {
-        const HaloLists L = make_halo(nNo, z.nPack, z.nDistinct, seed_of(320 + nd + 10 * static_cast<size_t>(z.nPack + z.nDistinct)));
+        const HaloLists L = make_halo(nNo, z.nPack, z.nDistinct,
+            seed_of(320 + nd + 10 * static_cast<size_t>(z.nPack + z.nDistinct)));
         const std::string at = d + ", " + L.tag;
         const size_t nPack = static_cast<size_t>(L.nPack);
         const size_t n = nd * nPack;
         const MemoryUse before = be->memory_use();
         Meter m(be);
         be->matrix_set_halo(A, L.nPack, L.packNode.data(), L.nHalo, L.haloNode.data(), L.haloOff.data(), L.haloPos.data());
-        m.advanced(0, 4, 0, "matrix_set_halo" + at + ", " + pass.tag + ": the four lists are copied to the device, nothing is launched");
+        m.advanced(0, 4, 0, "matrix_set_halo" + at + ", " + pass.tag
+            + ": the four lists are copied to the device, nothing is launched");
         if (first) {
           const MemoryUse now = be->memory_use();
           const size_t lists = (2 * nPack + 2 * static_cast<size_t>(L.nHalo) + 1) * sizeof(int);
-          check(now.matrices - before.matrices == lists && now.work - before.work == n * sizeof(double) && now.vectors == before.vectors,
-              "memory_use" + at + ", " + pass.tag + ": the halo lists are matrix memory (2*nPack + 2*nHalo + 1 integers), "
+          check(now.matrices - before.matrices == lists && now.work - before.work == n * sizeof(double)
+              && now.vectors == before.vectors, "memory_use" + at + ", " + pass.tag
+              + ": the halo lists are matrix memory (2*nPack + 2*nHalo + 1 integers), "
               "the buffer is work memory (dof*nPack values)", num(now.matrices - before.matrices) + " and "
               + num(now.work - before.work) + " bytes");
           first = false;
@@ -3530,9 +3653,11 @@ void test_halo(Pass& pass)
           }
         }
         ordered += bit_differences(descending.data(), v.host(1), len);
-        v.same(pass, "halo_unpack_add" + at, "x(:, node) += buf(:, p) in ascending buffer position; the other nodes and vectors unchanged");
+        v.same(pass, "halo_unpack_add" + at,
+            "x(:, node) += buf(:, p) in ascending buffer position; the other nodes and vectors unchanged");
       }
-      check(ordered > 0, "halo_unpack_add" + d + ", " + pass.tag + ": the data of the test give other bits when a node adds its positions in descending order",
+      check(ordered > 0, "halo_unpack_add" + d + ", " + pass.tag
+          + ": the data of the test give other bits when a node adds its positions in descending order",
           num(ordered) + " values");
 
       // One node, three positions, and values for which every other order
@@ -3561,11 +3686,13 @@ void test_halo(Pass& pass)
 
       // Lists with one thing wrong.
       for (const HaloCase& c : invalid_halos()) {
-        refused(pass, "matrix_set_halo", c.part, "matrix_set_halo" + d + ": " + c.name + ": refused", [&]() { send_halo(be, A, c); });
+        refused(pass, "matrix_set_halo", c.part, "matrix_set_halo" + d + ": " + c.name + ": refused",
+            [&]() { send_halo(be, A, c); });
       }
       {
         const HaloCase ok;
-        accepted("matrix_set_halo" + d + ", " + pass.tag + ": valid lists are accepted after refused ones", [&]() { send_halo(be, A, ok); });
+        accepted("matrix_set_halo" + d + ", " + pass.tag + ": valid lists are accepted after refused ones",
+            [&]() { send_halo(be, A, ok); });
         std::vector<double> buf(nd * 4, 77.0);
         std::vector<double> ref(nd * 4, 77.0);
         be->halo_pack(A, v.vec(1), buf.data());
@@ -3574,10 +3701,12 @@ void test_halo(Pass& pass)
             ref[nd * p + l] = v.host(1)[nd * static_cast<size_t>(ok.packNode[p]) + l];
           }
         }
-        compare(pass, "halo_pack" + d + ", 4 buffer positions for 3 nodes", "the lists that were sent last are the ones in use", ref, buf);
+        compare(pass, "halo_pack" + d + ", 4 buffer positions for 3 nodes",
+            "the lists that were sent last are the ones in use", ref, buf);
         refused(pass, "halo_pack", "null", "halo_pack" + d + ": a null buffer is refused when there are positions to pack",
             [&]() { be->halo_pack(A, v.vec(1), nullptr); });
-        refused(pass, "halo_unpack_add", "null", "halo_unpack_add" + d + ": a null buffer is refused when there are positions to unpack",
+        refused(pass, "halo_unpack_add", "null", "halo_unpack_add" + d
+            + ": a null buffer is refused when there are positions to unpack",
             [&]() { be->halo_unpack_add(A, nullptr, v.vec(1)); });
       }
 
@@ -3590,7 +3719,8 @@ void test_halo(Pass& pass)
         Meter m(be);
         be->halo_pack(A, v.vec(1), buf.data());
         be->halo_unpack_add(A, buf.data(), v.vec(1));
-        m.advanced(0, 0, 0, "halo_pack and halo_unpack_add" + d + ", " + pass.tag + ": with no buffer positions nothing is launched or copied");
+        m.advanced(0, 0, 0, "halo_pack and halo_unpack_add" + d + ", " + pass.tag
+            + ": with no buffer positions nothing is launched or copied");
         compare(pass, "halo_pack" + d + ", no buffer positions", "the host buffer is not written", untouched, buf);
         v.same(pass, "halo_unpack_add" + d + ", no buffer positions", "the vectors are unchanged");
       }
@@ -3753,26 +3883,30 @@ std::vector<FaceCase> invalid_faces(const int dof)
     cases.back().part = part;
     return cases.back();
   };
-  add("-1 faces", "faces").nFaces = -1;
-  add("0 components", "components").ncomp = 0;
-  add("-1 components", "components").ncomp = -1;
-  add("more components than unknowns per node", "components").ncomp = dof + 1;
-  add("gOff is null", "offsets").nullList = 0;
-  add("sOff is null", "offsets").nullList = 3;
-  add("the gather entries start at 1", "gather entries start").gOff = {1, 2, 3};
-  add("the scatter entries start at 1", "scatter entries start").sOff = {1, 1, 3};
-  add("the gather entries of face 1 end before they start", "gather entries of face 1").gOff = {0, 2, 1};
-  add("the scatter entries of face 1 end before they start", "scatter entries of face 1").sOff = {0, 2, 1};
+  // 'part' is what the error has to say, so that the rule that spoke is
+  // the rule the case is about.
+  add("-1 faces", "number of faces -1").nFaces = -1;
+  add("0 components", "0 components per face entry").ncomp = 0;
+  add("-1 components", "-1 components per face entry").ncomp = -1;
+  add("more components than unknowns per node", num(dof + 1) + " components per face entry").ncomp = dof + 1;
+  add("gOff is null", "offsets is null").nullList = 0;
+  add("sOff is null", "offsets is null").nullList = 3;
+  add("the gather entries start at 1", "the gather entries start at 1").gOff = {1, 2, 3};
+  add("the scatter entries start at 1", "the scatter entries start at 1").sOff = {1, 1, 3};
+  add("the gather entries of face 1 end before they start", "the gather entries of face 1 end before").gOff = {0, 2, 1};
+  add("the scatter entries of face 1 end before they start", "the scatter entries of face 1 end before").sOff = {0, 2, 1};
   add("gNode is null", "gather entries is null").nullList = 1;
   add("gVal is null", "gather entries is null").nullList = 2;
   add("sNode is null", "scatter entries is null").nullList = 4;
   add("sVal is null", "scatter entries is null").nullList = 5;
-  add("gather entry 1 is for node -1", "gather entry 1").gNode = {4, -1, 9};
-  add("gather entry 2 is for node 6000 of 6000", "gather entry 2").gNode = {4, 4, 6000};
-  add("scatter entry 0 is for node -1", "scatter entry 0").sNode = {-1, 8, 9};
-  add("scatter entry 2 is for node 6000 of 6000", "scatter entry 2").sNode = {7, 8, 6000};
-  add("a node twice in the scatter list of one face", "node 8").sNode = {7, 8, 8};
-  add("a node in the scatter lists of two faces", "node 7").sNode = {7, 7, 9};
+  add("gather entry 1 is for node -1", "gather entry 1 is for node -1").gNode = {4, -1, 9};
+  add("gather entry 2 is for node 6000 of 6000", "gather entry 2 is for node 6000").gNode = {4, 4, 6000};
+  add("scatter entry 0 is for node -1", "scatter entry 0 is for node -1").sNode = {-1, 8, 9};
+  add("scatter entry 2 is for node 6000 of 6000", "scatter entry 2 is for node 6000").sNode = {7, 8, 6000};
+  add("a node twice in the scatter list of one face", "node 8 is updated by two").sNode = {7, 8, 8};
+  add("a node in the scatter lists of two faces", "node 7 is updated by two").sNode = {7, 7, 9};
+  add("a node in the scatter lists of two faces, with another entry between the two",
+      "node 9 is updated by two").sNode = {9, 8, 9};
   return cases;
 }
 
@@ -3780,9 +3914,10 @@ void send_faces(Backend* be, Matrix* A, const FaceCase& c)
 {
   const std::vector<double> gVal(static_cast<size_t>(std::max(c.ncomp, 1)) * c.gNode.size(), 0.5);
   const std::vector<double> sVal(static_cast<size_t>(std::max(c.ncomp, 1)) * c.sNode.size(), 0.25);
-  be->matrix_set_faces(A, c.nFaces, c.ncomp, c.nullList == 0 ? nullptr : c.gOff.data(), c.nullList == 1 ? nullptr : c.gNode.data(),
-      c.nullList == 2 ? nullptr : gVal.data(), c.nullList == 3 ? nullptr : c.sOff.data(),
-      c.nullList == 4 ? nullptr : c.sNode.data(), c.nullList == 5 ? nullptr : sVal.data());
+  be->matrix_set_faces(A, c.nFaces, c.ncomp, c.nullList == 0 ? nullptr : c.gOff.data(),
+      c.nullList == 1 ? nullptr : c.gNode.data(), c.nullList == 2 ? nullptr : gVal.data(),
+      c.nullList == 3 ? nullptr : c.sOff.data(), c.nullList == 4 ? nullptr : c.sNode.data(),
+      c.nullList == 5 ? nullptr : sVal.data());
 }
 
 //------------
@@ -3809,12 +3944,14 @@ void test_faces(Pass& pass)
       // No faces yet.
       {
         Meter m(be);
-        accepted("bc_gather and bc_scatter" + d + ", " + pass.tag + ": accepted before any faces were sent, also with null arrays",
+        accepted("bc_gather and bc_scatter" + d + ", " + pass.tag
+            + ": accepted before any faces were sent, also with null arrays",
             [&]() {
               be->bc_gather(A, v.vec(1), nullptr);
               be->bc_scatter(A, nullptr, nullptr, v.vec(1));
             });
-        m.advanced(0, 0, 0, "bc_gather and bc_scatter" + d + ", " + pass.tag + ": without faces nothing is launched or copied");
+        m.advanced(0, 0, 0, "bc_gather and bc_scatter" + d + ", " + pass.tag
+            + ": without faces nothing is launched or copied");
         v.same(pass, "bc_scatter" + d + ", no faces", "the vectors are unchanged");
       }
 
@@ -3883,7 +4020,8 @@ void test_faces(Pass& pass)
             + ": one launch and one copy of the partial sums for all faces, none when no face has a gather entry");
         const std::vector<double> sums = reference_gather(pass, F, nd, v.host(1));
         std::copy(sums.begin(), sums.end(), ref.begin() + 1);
-        compare(pass, "bc_gather" + at, "S[f] = g_f . x over the gather entries of face f; nFaces values and nothing around them", ref, S);
+        compare(pass, "bc_gather" + at,
+            "S[f] = g_f . x over the gather entries of face f; nFaces values and nothing around them", ref, S);
         v.same(pass, "bc_gather" + at, "the vectors are unchanged");
 
         // Scatter, with coefficients and sums of its own.
@@ -3918,11 +4056,13 @@ void test_faces(Pass& pass)
 
       // Lists with one thing wrong. The faces sent last have no entries.
       for (const FaceCase& c : invalid_faces(dof)) {
-        refused(pass, "matrix_set_faces", c.part, "matrix_set_faces" + d + ": " + c.name + ": refused", [&]() { send_faces(be, A, c); });
+        refused(pass, "matrix_set_faces", c.part, "matrix_set_faces" + d + ": " + c.name + ": refused",
+            [&]() { send_faces(be, A, c); });
       }
       {
         const FaceCase ok;
-        accepted("matrix_set_faces" + d + ", " + pass.tag + ": valid lists, a gather node twice, are accepted after refused ones",
+        accepted("matrix_set_faces" + d + ", " + pass.tag
+            + ": valid lists, a gather node twice, are accepted after refused ones",
             [&]() { send_faces(be, A, ok); });
         // gVal is 0.5 everywhere: S[0] = 0.5*(x0 + x1) of node 4, twice.
         for (size_t t = 0; t < len; t++) {
@@ -3935,12 +4075,15 @@ void test_faces(Pass& pass)
         double ref[2];
         ref[0] = 0.0 + 0.5 * x[nd * 4] + 0.5 * x[nd * 4 + 1] + 0.5 * x[nd * 4] + 0.5 * x[nd * 4 + 1];
         ref[1] = 0.0 + 0.5 * x[nd * 9] + 0.5 * x[nd * 9 + 1];
-        compare(pass, "bc_gather" + d + ", 2 faces, node 4 twice in the gather list of face 0", "a repeated node is added twice", ref, S, 2);
+        compare(pass, "bc_gather" + d + ", 2 faces, node 4 twice in the gather list of face 0",
+            "a repeated node is added twice", ref, S, 2);
         refused(pass, "bc_gather", "null", "bc_gather" + d + ": a null array for the sums is refused when there are faces",
             [&]() { be->bc_gather(A, v.vec(1), nullptr); });
-        refused(pass, "bc_scatter", "null", "bc_scatter" + d + ": a null array of coefficients is refused when there are scatter entries",
+        refused(pass, "bc_scatter", "null", "bc_scatter" + d
+            + ": a null array of coefficients is refused when there are scatter entries",
             [&]() { be->bc_scatter(A, nullptr, S, v.vec(1)); });
-        refused(pass, "bc_scatter", "null", "bc_scatter" + d + ": a null array of sums is refused when there are scatter entries",
+        refused(pass, "bc_scatter", "null", "bc_scatter" + d
+            + ": a null array of sums is refused when there are scatter entries",
             [&]() { be->bc_scatter(A, S, nullptr, v.vec(1)); });
       }
 
@@ -3953,7 +4096,8 @@ void test_faces(Pass& pass)
         Meter m(be);
         be->bc_gather(A, v.vec(1), S);
         be->bc_scatter(A, S, S, v.vec(1));
-        m.advanced(0, 0, 0, "bc_gather and bc_scatter" + d + ", " + pass.tag + ": after the faces were taken away nothing is launched or copied");
+        m.advanced(0, 0, 0, "bc_gather and bc_scatter" + d + ", " + pass.tag
+            + ": after the faces were taken away nothing is launched or copied");
         compare(pass, "bc_gather" + d + ", faces taken away", "no sum is written", untouched, S, 2);
         v.same(pass, "bc_scatter" + d + ", faces taken away", "the vectors are unchanged");
       }
@@ -3993,8 +4137,10 @@ std::vector<Operation> operations(std::vector<double>& host)
   double* h = host.data();
   return {
       {"vec_zero", 1, 1, false, 1, 0, 0, [](Backend* be, const Matrix* A, double* a, double*) { be->vec_zero(A, a); }},
-      {"vec_upload", 1, 1, false, 0, 1, 0, [h](Backend* be, const Matrix* A, double* a, double*) { be->vec_upload(A, a, h); }},
-      {"vec_download", 1, 1, false, 0, 0, 1, [h](Backend* be, const Matrix* A, double* a, double*) { be->vec_download(A, h, a); }},
+      {"vec_upload", 1, 1, false, 0, 1, 0,
+      [h](Backend* be, const Matrix* A, double* a, double*) { be->vec_upload(A, a, h); }},
+      {"vec_download", 1, 1, false, 0, 0, 1,
+      [h](Backend* be, const Matrix* A, double* a, double*) { be->vec_download(A, h, a); }},
       {"spmv", 2, 1, true, 1, 0, 0, [](Backend* be, const Matrix* A, double* a, double* b) { be->spmv(A, a, b); }},
       {"halo_pack", 1, 1, false, 1, 0, 1, [h](Backend* be, const Matrix* A, double* a, double*) { be->halo_pack(A, a, h); }},
       {"halo_unpack_add", 1, 1, false, 1, 1, 0,
@@ -4104,7 +4250,8 @@ void test_refusals(Pass& pass)
   be->vec_destroy(gone);
 
   for (const Operation& op : ops) {
-    accepted(std::string(op.name) + ", " + pass.tag + ": accepted with vectors of the matrix", [&]() { op.call(be, A, g, k); });
+    accepted(std::string(op.name) + ", " + pass.tag + ": accepted with vectors of the matrix",
+        [&]() { op.call(be, A, g, k); });
   }
 
   struct Bad
@@ -4151,7 +4298,8 @@ void test_refusals(Pass& pass)
         op.call(be, A, g, g + len);
       });
     } else if (op.firstCount == 1) {
-      refused(pass, op.name, "overlap", name + ": the same vector as input and as output is refused", [&]() { op.call(be, A, g, g); });
+      refused(pass, op.name, "overlap", name + ": the same vector as input and as output is refused",
+          [&]() { op.call(be, A, g, g); });
       accepted(name + ", " + pass.tag + ": neighbouring vectors of one block as input and output are accepted", [&]() {
         op.call(be, A, g, g + len);
         op.call(be, A, g + len, g);
@@ -4169,18 +4317,24 @@ void test_refusals(Pass& pass)
   }
 
   // Numbers of vectors and host arrays.
-  refused(pass, "mdot", "", "mdot: -1 vectors are refused", [&]() { be->mdot(A, g, -1, k, host.data()); });
+  refused(pass, "mdot", "invalid number of vectors -1", "mdot: -1 vectors are refused",
+      [&]() { be->mdot(A, g, -1, k, host.data()); });
   refused(pass, "mdot", "null", "mdot: a null array for the results is refused", [&]() { be->mdot(A, g, 2, k, nullptr); });
-  refused(pass, "maxpy", "", "maxpy: -1 vectors are refused", [&]() { be->maxpy(A, g, -1, host.data(), k); });
-  refused(pass, "maxpy", "null", "maxpy: a null array of coefficients is refused", [&]() { be->maxpy(A, g, 2, nullptr, k); });
+  refused(pass, "maxpy", "invalid number of vectors -1", "maxpy: -1 vectors are refused",
+      [&]() { be->maxpy(A, g, -1, host.data(), k); });
+  refused(pass, "maxpy", "null", "maxpy: a null array of coefficients is refused",
+      [&]() { be->maxpy(A, g, 2, nullptr, k); });
   refused(pass, "vec_upload", "null", "vec_upload: a null host array is refused", [&]() { be->vec_upload(A, g, nullptr); });
-  refused(pass, "vec_download", "null", "vec_download: a null host array is refused", [&]() { be->vec_download(A, nullptr, g); });
+  refused(pass, "vec_download", "null", "vec_download: a null host array is refused",
+      [&]() { be->vec_download(A, nullptr, g); });
   accepted("mdot and maxpy, " + pass.tag + ": no vectors and null host arrays are accepted", [&]() {
     be->mdot(A, g, 0, k, nullptr);
     be->maxpy(A, g, 0, nullptr, k);
   });
-  refused(pass, "mdot", "", "mdot: five vectors from a block of four are refused", [&]() { be->mdot(A, g, 5, k, host.data()); });
-  refused(pass, "maxpy", "", "maxpy: four vectors from a block of three are refused", [&]() { be->maxpy(A, k, 4, host.data(), g); });
+  refused(pass, "mdot", "", "mdot: five vectors from a block of four are refused",
+      [&]() { be->mdot(A, g, 5, k, host.data()); });
+  refused(pass, "maxpy", "", "maxpy: four vectors from a block of three are refused",
+      [&]() { be->maxpy(A, k, 4, host.data(), g); });
   accepted("mdot and maxpy, " + pass.tag + ": all vectors of a block are accepted", [&]() {
     be->mdot(A, g, 4, k, host.data());
     be->maxpy(A, k, 3, host.data(), g);
@@ -4203,7 +4357,8 @@ void test_refusals(Pass& pass)
         {"the matrix of another back end", foreign.A}};
     for (const BadMatrix& bad : matrices) {
       for (const Operation& op : ops) {
-        refused(pass, op.name, "matrix", std::string(op.name) + ": " + bad.name + " is refused", [&]() { op.call(be, bad.X, g, k); });
+        refused(pass, op.name, "matrix", std::string(op.name) + ": " + bad.name + " is refused",
+            [&]() { op.call(be, bad.X, g, k); });
       }
       Matrix* X = const_cast<Matrix*>(bad.X);
       refused(pass, "vec_len", "matrix", std::string("vec_len: ") + bad.name + " is refused", [&]() { be->vec_len(X); });
@@ -4211,7 +4366,8 @@ void test_refusals(Pass& pass)
           [&]() { be->vec_destroy(be->vec_create(X, 1)); });
       refused(pass, "matrix_set_values", "matrix", std::string("matrix_set_values: ") + bad.name + " is refused",
           [&]() { s.values(be, X); });
-      refused(pass, "matrix_set_halo", "matrix", std::string("matrix_set_halo: ") + bad.name + " is refused", [&]() { s.halo(be, X); });
+      refused(pass, "matrix_set_halo", "matrix", std::string("matrix_set_halo: ") + bad.name + " is refused",
+          [&]() { s.halo(be, X); });
       refused(pass, "matrix_set_faces", "matrix", std::string("matrix_set_faces: ") + bad.name + " is refused",
           [&]() { s.faces(be, X); });
     }
@@ -4241,10 +4397,12 @@ void test_too_large(Pass& pass)
   const size_t top = std::numeric_limits<size_t>::max();
   const MemoryUse before = be->memory_use();
 
-  refused(pass, "vec_create", "", "vec_create: 2^64-1 vectors, whose values 64 bits cannot count, are refused",
-      [&]() { be->vec_destroy(be->vec_create(A, top)); });
-  refused(pass, "vec_create", "", "vec_create: 2^59 vectors, whose bytes 64 bits cannot count, are refused",
-      [&]() { be->vec_destroy(be->vec_create(A, static_cast<size_t>(1) << 59)); });
+  // That the error of these two names the back end is checked once, with
+  // the recording runtime.
+  check_throws([&]() { be->vec_destroy(be->vec_create(A, top)); }, "[fsils_dev|vec_create|does not fit",
+      "vec_create: 2^64-1 vectors, whose values 64 bits cannot count, are refused" + tag);
+  check_throws([&]() { be->vec_destroy(be->vec_create(A, static_cast<size_t>(1) << 59)); },
+      "[fsils_dev|vec_create|does not fit", "vec_create: 2^59 vectors, whose bytes 64 bits cannot count, are refused" + tag);
 
   // 2^61 bytes: 64 bits can count them, no machine has them.
   const std::string name = "vec_create: more vectors than any memory holds are refused";
@@ -4258,7 +4416,8 @@ void test_too_large(Pass& pass)
   }
 #endif
   if (run) {
-    refused(pass, "vec_create", "", name, [&]() { be->vec_destroy(be->vec_create(A, (static_cast<size_t>(1) << 58) / len)); });
+    refused(pass, "vec_create", "", name,
+        [&]() { be->vec_destroy(be->vec_create(A, (static_cast<size_t>(1) << 58) / len)); });
   }
   const MemoryUse now = be->memory_use();
   check(now.vectors == before.vectors && now.matrices == before.matrices && now.work == before.work,
@@ -4338,6 +4497,76 @@ void test_handle_fault(Pass& pass)
 #endif
 }
 
+//-------------------
+// test_host_handles
+//-------------------
+// Host back end: the handles of a new back end are numbered from
+// 0x0060000000000000 in steps of whole pages, so that here, and only here,
+// a test can name the handle of a device array that is not a vector, and
+// can make blocks that would touch if the gap between two blocks were not
+// there.
+//
+void test_host_handles(Pass& pass)
+{
+  const std::string tag = ", " + pass.tag;
+  std::unique_ptr<Backend> owner(make_backend(pass));
+  Backend* be = owner.get();
+  const StructureCase ok;
+  Matrix* A = be->matrix_create(3, ok.nNo, ok.mynNo, ok.nnz, ok.rowPtr.data(), ok.colPtr.data());
+  Matrix* E = be->matrix_create(3, 0, 0, 0, nullptr, nullptr);
+  double* inner = reinterpret_cast<double*>(HOST_FIRST_HANDLE);  // the first array of matrix A
+  const MemoryUse before = be->memory_use();
+  refused(pass, "vec_destroy", "", "vec_destroy: the handle of an array of a matrix, which is no vector, is refused",
+      [&]() { be->vec_destroy(inner); });
+  refused(pass, "vec_zero", "", "vec_zero: the handle of an array of a matrix is refused as a vector",
+      [&]() { be->vec_zero(A, inner); });
+  refused(pass, "vec_zero", "", "vec_zero: the handle of an array of a matrix is refused as a vector without values",
+      [&]() { be->vec_zero(E, inner); });
+  MemoryUse now = be->memory_use();
+  check(now.matrices == before.matrices && before.matrices == 412, "memory_use" + tag
+      + ": the arrays of the matrix are still there after their handle was refused as a vector",
+      num(now.matrices) + " bytes");
+  accepted("matrix_destroy" + tag + ": the matrix whose array was refused as a vector is destroyed without an error", [&]() {
+    be->matrix_destroy(A);
+    be->matrix_destroy(E);
+  });
+
+  // Vectors of 512 values are one page each.
+  std::vector<int> rowPtr(256);
+  for (size_t i = 0; i < 128; i++) {
+    rowPtr[2 * i] = 0;
+    rowPtr[2 * i + 1] = -1;
+  }
+  Matrix* P = be->matrix_create(4, 128, 128, 0, rowPtr.data(), nullptr);
+  double* a = be->vec_create(P, 1);
+  double* b = be->vec_create(P, 1);
+  double* c = be->vec_create(P, 2);
+  check(b != a + 512 && c != b + 512 && a != b + 512 && a != c + 1024, "vec_create" + tag
+      + ": blocks of exactly one page do not touch (the handle after a block is not the next block)");
+  refused(pass, "vec_zero", "", "vec_zero: the handle one vector past a block of exactly one page is refused",
+      [&]() { be->vec_zero(P, a + 512); });
+  refused(pass, "vec_zero", "", "vec_zero: the handle two vectors past the start of a block of exactly two pages is refused",
+      [&]() { be->vec_zero(P, c + 1024); });
+
+  // Vectors of 1023 values end one value before the end of their second
+  // page. The handle one value past such a block is the smallest step by
+  // which a handle can run past its block: it must not be the next block.
+  std::vector<int> rowPtr3(2 * 341);
+  for (size_t i = 0; i < 341; i++) {
+    rowPtr3[2 * i] = 0;
+    rowPtr3[2 * i + 1] = -1;
+  }
+  Matrix* Q = be->matrix_create(3, 341, 341, 0, rowPtr3.data(), nullptr);
+  double* p = be->vec_create(Q, 1);
+  double* q = be->vec_create(Q, 1);
+  check(q != p + 1023 && q != p + 1024, "vec_create" + tag
+      + ": the block after one that ends one value before a page boundary starts neither at its end nor one value later");
+  refused(pass, "vec_zero", "",
+      "vec_zero: the handle one value past a block that ends one value before a page boundary is refused",
+      [&]() { be->vec_zero(Q, p + 1024); });
+  accepted("shutdown" + tag + ": the back end of the handle checks", [&]() { be->shutdown(); });
+}
+
 //==============================
 // Back ends of their own: life
 //==============================
@@ -4361,16 +4590,19 @@ void test_bookkeeping(Pass& pass)
     Backend* be = owner.get();
     check(std::string(be->name()) == kind, "name" + tag + ": '" + kind + "'", be->name());
     Counters c = be->counters();
-    check(c.launches == 0 && c.syncs == 0 && c.uploads == 0 && c.downloads == 0, "counters" + tag + ": a new back end has counted nothing");
+    check(c.launches == 0 && c.syncs == 0 && c.uploads == 0 && c.downloads == 0, "counters" + tag
+        + ": a new back end has counted nothing");
     MemoryUse m = be->memory_use();
     check(m.vectors == 0 && m.matrices == 0 && m.work == 0, "memory_use" + tag + ": a new back end holds no device memory");
     std::string line = be->describe();
     check(!line.empty() && line.find('\n') == std::string::npos, "describe" + tag + ": one line", line);
     check(line.find("0 bytes vectors") != std::string::npos && line.find("0 bytes matrices") != std::string::npos
-        && line.find("0 bytes work") != std::string::npos, "describe" + tag + ": says that no device memory is in use", line);
+        && line.find("0 bytes work") != std::string::npos, "describe" + tag
+        + ": says that no device memory is in use", line);
     if (!pass.cuda) {
       check(line.find("host") != std::string::npos && (line.find("CUDA grid") != std::string::npos) == pass.grid
-          && (line.find("FSILS") != std::string::npos) == !pass.grid && (line.find("descending") != std::string::npos) == pass.reverse,
+          && (line.find("FSILS") != std::string::npos) == !pass.grid
+          && (line.find("descending") != std::string::npos) == pass.reverse,
           "describe" + tag + ": names the host back end, its order of summation and the order of its threads", line);
     }
 
@@ -4387,10 +4619,11 @@ void test_bookkeeping(Pass& pass)
     auto memory = [&](const size_t vectors, const size_t matrices, const size_t work, const std::string& name) {
       const MemoryUse now = be->memory_use();
       return check(now.vectors == vectors && now.matrices == matrices && now.work == work, "memory_use" + tag + ": " + name,
-          num(now.vectors) + " bytes of vectors, " + num(now.matrices) + " of matrices, " + num(now.work) + " of work; expected "
-          + num(vectors) + ", " + num(matrices) + ", " + num(work));
+          num(now.vectors) + " bytes of vectors, " + num(now.matrices) + " of matrices, "
+          + num(now.work) + " of work; expected " + num(vectors) + ", " + num(matrices) + ", " + num(work));
     };
-    memory(672, 412, 0, "a matrix of 4 nodes and 5 blocks is 412 bytes, 7 vectors of 12 values are 672 bytes, no work memory yet");
+    memory(672, 412, 0,
+        "a matrix of 4 nodes and 5 blocks is 412 bytes, 7 vectors of 12 values are 672 bytes, no work memory yet");
 
     // Partial sums: one per segment here (9 owned values are one block).
     // A work buffer that has to grow is released and made twice as large
@@ -4427,7 +4660,8 @@ void test_bookkeeping(Pass& pass)
     const int haloOff[3] = {0, 1, 2};
     const int haloPos[2] = {1, 0};
     be->matrix_set_halo(A, 2, packNode, 2, haloNode, haloOff, haloPos);
-    memory(672, 448, 160, "halo lists of 2 positions for 2 nodes: 9 integers of matrix memory, a buffer of 6 values of work memory");
+    memory(672, 448, 160,
+        "halo lists of 2 positions for 2 nodes: 9 integers of matrix memory, a buffer of 6 values of work memory");
     {
       const int gOff[3] = {0, 2, 3};
       const int gNode[3] = {3, 3, 0};
@@ -4447,7 +4681,8 @@ void test_bookkeeping(Pass& pass)
         num(c.launches) + " launches, " + num(c.downloads) + " downloads, " + num(c.syncs) + " waits");
 
     be->matrix_destroy(A);
-    memory(672, 0, 112, "a destroyed matrix gives back its lists, its values and its buffers; the buffers of the back end stay");
+    memory(672, 0, 112,
+        "a destroyed matrix gives back its lists, its values and its buffers; the buffers of the back end stay");
     be->vec_destroy(u);
     memory(0, 0, 112, "destroyed vectors give back their memory");
 
@@ -4471,7 +4706,8 @@ void test_bookkeeping(Pass& pass)
     Meter m(be);
     for (const Operation& op : ops) {
       op.call(be, s.A, s.g, s.k);
-      m.advanced(op.launches, op.uploads, op.downloads, sync ? op.launches : 0, std::string("counters, ") + op.name + mode + tag
+      m.advanced(op.launches, op.uploads, op.downloads, sync ? op.launches : 0,
+          std::string("counters, ") + op.name + mode + tag
           + ": launches, copies to the device, copies to the host, and a wait for every launch only with Options::sync");
     }
     const Counters c = be->counters();
@@ -4497,27 +4733,35 @@ void test_bookkeeping(Pass& pass)
     s.make(be);
     be->dot(s.A, s.g, s.k);
     MemoryUse m = be->memory_use();
-    check(m.vectors > 0 && m.matrices > 0 && m.work > 0, "memory_use" + tag + ": vectors, matrices and work buffers are held before shutdown");
+    check(m.vectors > 0 && m.matrices > 0 && m.work > 0, "memory_use" + tag
+        + ": vectors, matrices and work buffers are held before shutdown");
     accepted("shutdown" + tag + ": accepted with a matrix and vectors that were not destroyed", [&]() { be->shutdown(); });
     m = be->memory_use();
-    check(m.vectors == 0 && m.matrices == 0 && m.work == 0, "shutdown" + tag + ": all device memory is released, also what the caller left",
+    check(m.vectors == 0 && m.matrices == 0 && m.work == 0, "shutdown" + tag
+        + ": all device memory is released, also what the caller left",
         num(m.vectors) + ", " + num(m.matrices) + ", " + num(m.work) + " bytes are left");
     for (const Operation& op : ops) {
-      refused(kind, op.name, "shut down", std::string(op.name) + ": refused after shutdown" + tag, [&]() { op.call(be, s.A, s.g, s.k); });
+      refused(kind, op.name, "shut down", std::string(op.name) + ": refused after shutdown" + tag,
+          [&]() { op.call(be, s.A, s.g, s.k); });
     }
     const StructureCase ok;
     refused(kind, "matrix_create", "shut down", "matrix_create: refused after shutdown" + tag,
         [&]() { be->matrix_create(3, ok.nNo, ok.mynNo, ok.nnz, ok.rowPtr.data(), ok.colPtr.data()); });
-    refused(kind, "matrix_destroy", "shut down", "matrix_destroy: refused after shutdown" + tag, [&]() { be->matrix_destroy(s.A); });
+    refused(kind, "matrix_destroy", "shut down", "matrix_destroy: refused after shutdown" + tag,
+        [&]() { be->matrix_destroy(s.A); });
     refused(kind, "matrix_destroy", "shut down", "matrix_destroy of null: refused after shutdown" + tag,
         [&]() { be->matrix_destroy(nullptr); });
-    refused(kind, "matrix_set_values", "shut down", "matrix_set_values: refused after shutdown" + tag, [&]() { s.values(be, s.A); });
-    refused(kind, "matrix_set_halo", "shut down", "matrix_set_halo: refused after shutdown" + tag, [&]() { s.halo(be, s.A); });
-    refused(kind, "matrix_set_faces", "shut down", "matrix_set_faces: refused after shutdown" + tag, [&]() { s.faces(be, s.A); });
+    refused(kind, "matrix_set_values", "shut down", "matrix_set_values: refused after shutdown" + tag,
+        [&]() { s.values(be, s.A); });
+    refused(kind, "matrix_set_halo", "shut down", "matrix_set_halo: refused after shutdown" + tag,
+        [&]() { s.halo(be, s.A); });
+    refused(kind, "matrix_set_faces", "shut down", "matrix_set_faces: refused after shutdown" + tag,
+        [&]() { s.faces(be, s.A); });
     refused(kind, "vec_len", "", "vec_len: refused after shutdown" + tag, [&]() { be->vec_len(s.A); });
     refused(kind, "vec_create", "shut down", "vec_create: refused after shutdown" + tag, [&]() { be->vec_create(s.A, 1); });
     refused(kind, "vec_destroy", "shut down", "vec_destroy: refused after shutdown" + tag, [&]() { be->vec_destroy(s.g); });
-    refused(kind, "vec_destroy", "shut down", "vec_destroy of null: refused after shutdown" + tag, [&]() { be->vec_destroy(nullptr); });
+    refused(kind, "vec_destroy", "shut down", "vec_destroy of null: refused after shutdown" + tag,
+        [&]() { be->vec_destroy(nullptr); });
     refused(kind, "sync", "shut down", "sync: refused after shutdown" + tag, [&]() { be->sync(); });
     accepted("name, describe, memory_use, counters" + tag + ": still answer after shutdown", [&]() {
       const std::string line = std::string(be->name()) + be->describe();
@@ -4535,7 +4779,8 @@ void test_bookkeeping(Pass& pass)
     }
     m = be->memory_use();
     check(m.vectors == 0 && m.matrices == 0 && m.work == 0, "shutdown" + tag + ": a second call does no harm");
-    accepted("destructor" + tag + ": after shutdown with a matrix and vectors that were not destroyed", [&]() { owner.reset(); });
+    accepted("destructor" + tag + ": after shutdown with a matrix and vectors that were not destroyed",
+        [&]() { owner.reset(); });
   }
 }
 
@@ -4588,6 +4833,7 @@ void run_backend_pass(Pass& pass)
   group(pass, "requests that are too large", [&]() { test_too_large(pass); });
   if (!pass.cuda) {
     group(pass, "handles", [&]() { test_handle_fault(pass); });
+    group(pass, "handles of the host back end", [&]() { test_host_handles(pass); });
   }
   group(pass, "bookkeeping", [&]() { test_bookkeeping(pass); });
 
@@ -4604,7 +4850,8 @@ void run_backend_pass(Pass& pass)
         num(m.vectors) + " bytes of vectors, " + num(m.matrices) + " of matrices");
     accepted("shutdown, " + pass.tag + ": the back end of the pass shuts down without an error", [&]() { be->shutdown(); });
     const MemoryUse none = be->memory_use();
-    check(none.vectors == 0 && none.matrices == 0 && none.work == 0, "shutdown, " + pass.tag + ": the work buffers are released too");
+    check(none.vectors == 0 && none.matrices == 0 && none.work == 0, "shutdown, " + pass.tag
+        + ": the work buffers are released too");
   }
 }
 
