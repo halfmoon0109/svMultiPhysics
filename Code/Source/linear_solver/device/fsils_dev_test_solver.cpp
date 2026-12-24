@@ -2579,6 +2579,58 @@ std::string one_line(std::string text)
   return text;
 }
 
+//----------------------
+// test_release_failure
+//----------------------
+// A device copy that cannot be released when it is destroyed: the back end
+// was shut down first. A destructor does not throw; it writes one line to
+// stderr, which names the process as every error of the device solver does.
+//
+void test_release_failure(const std::vector<Mesh>& meshes)
+{
+  const std::string where = "[a device copy that cannot be released, " + args.backend + "] ";
+  const Text probe = captured([] { std::fprintf(stderr, "probe\n"); });
+  if (probe.err != "probe\n") {
+    not_run(where + "the line a System writes when it is destroyed and cannot release its copy",
+        "stderr of this process cannot be sent to a temporary file");
+    return;
+  }
+
+  std::unique_ptr<fsils_dev::Backend> be = make_backend(false, false);
+  fsils_dev::SolverOptions options;
+  options.orth = fsils_dev::Orthogonalisation::mgs;
+  std::unique_ptr<fsils_dev::Solver> solver(new fsils_dev::Solver(*be, options));
+
+  Problem p(meshes[mesh_slabs], 4);
+  make_faces(p, 3, 3, false);
+  const Case c = make_case("", true, 0.0, 0.0, 2, 3, res_all, 2, false);
+  couple(p, c.res);
+  scale_faces(p, 3);
+  const Array<double> Val = matrix_values(p, 3, Family::general, c.seed);
+  const Array<double> R0 = global_vector(p, 3, 40 + c.seed);
+  const Outcome dev = device_solve(*solver, p, 3, c, Val, R0);
+  check(dev.taken && solver->structure_copies() == 1, where + "a solve was taken and left one device copy of its system",
+      std::to_string(solver->structure_copies()) + " copies");
+
+  std::string error;
+  try {
+    be->shutdown();
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  check(error.empty(), where + "the back end shuts down while a Solver still has a copy on it", error);
+
+  const Text text = captured([&] { solver.reset(); });
+  const std::string who = "[fsils_dev] rank " + std::to_string(rank) + " of " + std::to_string(size) + " on ";
+  const std::string from = ": [fsils_dev " + args.backend + "] ";
+  const std::string tail = "(while a device copy of an FSILS matrix was destroyed)";
+  const size_t lines = static_cast<size_t>(std::count(text.err.begin(), text.err.end(), '\n'));
+  check(lines == 1 && count_lines(text.err, tail) == 1 && text.err.compare(0, who.size(), who) == 0
+      && text.err.find(from) != std::string::npos && text.err.find("shut down") != std::string::npos && text.out.empty(),
+      where + "a Solver that is destroyed after its back end was shut down writes one line to stderr: the process, the error "
+      "of the back end, and that a device copy was being destroyed", one_line(text.err) + " / stdout: " + one_line(text.out));
+}
+
 //----------
 // switches
 //----------
@@ -3713,6 +3765,7 @@ void run_solver_tests()
   }
 
   test_bookkeeping(meshes);
+  test_release_failure(meshes);
   test_dispatch(meshes);
 
   for (BackendUnderTest& b : backends) {

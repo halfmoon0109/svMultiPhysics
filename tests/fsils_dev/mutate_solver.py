@@ -216,6 +216,16 @@ M = [
   "  sys.zero(X);\n  setup_done_();\n\n  Array<double> h(ls.sD + 1, ls.sD);", "  sys.zero(X);\n\n  Array<double> h(ls.sD + 1, ls.sD);"),
  ('after_setup: not called by a first solve of CG', S, "  sys.copy(dR, P);\n  setup_done_();\n", "  sys.copy(dR, P);\n"),
 
+ ('~System: the line of a release that fails does not name the process', S,
+  'std::fprintf(stderr, "[fsils_dev] %s: %s (while a device copy of an FSILS matrix was destroyed)\\n",\n        process_name().c_str(), e.what());',
+  'std::fprintf(stderr, "%s (while a device copy of an FSILS matrix was destroyed)\\n", e.what());'),
+ ('~System: a release that fails is not said', S,
+  '    std::fprintf(stderr, "[fsils_dev] %s: %s (while a device copy of an FSILS matrix was destroyed)\\n",\n        process_name().c_str(), e.what());\n',
+  '    (void)e;\n'),
+ ('~System: a release that fails leaves the destructor as an exception', S,
+  "System::~System()\n{\n  try {\n    release();\n  } catch (const std::exception& e) {",
+  "System::~System()\n{\n  release();\n  try {\n  } catch (const std::exception& e) {"),
+
  # --- orthogonalisation
  ('cgs2: the column of H without the second pass', S, "      h(j, i) = h1_[j] + h2_[j];", "      h(j, i) = h1_[j];"),
  ('cgs2: the first pass adds instead of subtracting', S,

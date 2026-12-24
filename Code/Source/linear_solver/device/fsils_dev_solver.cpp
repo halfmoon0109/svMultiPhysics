@@ -45,6 +45,9 @@ enum FaceProblem { faces_fine = 0, faces_without_components = 1, faces_of_mixed_
 // The tag fsils_commuv uses.
 const int halo_tag = 1;
 
+// Who is talking: defined with the dispatch, at the end of this file.
+std::string process_name();
+
 //-------
 // Timed
 //-------
@@ -260,7 +263,11 @@ System::~System()
   try {
     release();
   } catch (const std::exception& e) {
-    std::fprintf(stderr, "%s (while a device copy of an FSILS matrix was destroyed)\n", e.what());
+    // A destructor does not throw: the error is said, by the process it
+    // happened on, and nothing else is done about it.
+    std::fprintf(stderr, "[fsils_dev] %s: %s (while a device copy of an FSILS matrix was destroyed)\n",
+        process_name().c_str(), e.what());
+    std::fflush(stderr);
   }
 }
 
