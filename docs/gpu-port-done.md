@@ -147,7 +147,7 @@ CUDA 빌드 (`-DSV_USE_CUDA=ON -DCMAKE_CUDA_HOST_COMPILER=g++-12 -DCMAKE_CUDA_AR
 - 호스트 백엔드를 AArch64로 교차 컴파일해 qemu로 실행하면 `-ffp-contract=off`에서 x86-64와 같은 값이 나왔다.
 - 장치 메모리 (추정): 대상 문제 전체를 한 프로세스에 두면 행렬 9.74 GiB, 벡터 24.95 GiB(벡터 253 + 4개). 192개 프로세스 중 하나는 행렬 58.7 MiB, 벡터 149.7 MiB.
 
-끝내지 못한 것은 `docs/gpu-port-purpose.md` 4.1절에 있다.
+이때 끝내지 못한 것(프로세스 간 스위치 비교, 독립 검토, 솔버 계층 결함 주입, `tube` 케이스의 4프로세스 비교)은 구현과 함께 없어졌고, 2026-12-24에 다시 세우면서 다시 한다. `tube` 합성 케이스는 다시 만들지 않고 저장소의 FSI 케이스 4개로 비교한다.
 
 ### 2026-12-24 (새 컨테이너, x86-64, 4코어, GPU 없음, 기준 커밋 `5977d9d`)
 
@@ -189,6 +189,12 @@ CUDA 빌드 (`-DSV_USE_CUDA=ON -DCMAKE_CUDA_HOST_COMPILER=g++-12 -DCMAKE_CUDA_AR
 
 - 장치 경로가 실제로 쓰였는지는 출력으로 확인했다(프로세스 1, 3, 4개 모두 `58 solve(s) on the device (29 GMRES, 29 CG), 0 left to the CPU solver`).
 - 이 컨테이너의 meshio 5.3.5가 저장된 기준 결과(base64 `AppendedData`)를 읽지 못해(`Incorrect padding`), 위 스크립트로 기준 결과도 값은 그대로 두고 솔버가 쓰는 형식으로 다시 쓴 사본에서 돌렸다. 저장소의 `tests/cases`는 건드리지 않았다. PETSc·Trilinos 시험은 이 빌드에 없어 뺐다.
+
+Krylov 차원을 바꾼 실행 (실측. `fsi/pipe_RCR_3d`, `fsi_ustruct/pipe_RCR_3d`의 `Krylov_space_dimension`을 50에서 150과 5로 바꾼 사본, 프로세스 1, 4개, 기준·끔·`host`+`mgs`+`serial`·`host`+`cgs2`+`grid` = 32회, 모두 종료 코드 0):
+
+- 끔과 `host`+`mgs`+`serial`은 8회씩 모두 기준과 같다(재시작 파일의 모든 필드, 이력 58행).
+- `host`+`cgs2`+`grid`는 필드 최대 차이 5.7e-14 ~ 4.1e-13, 선형 반복 합계 차이는 FSI 최대 6회(5,312회 중), 메시 최대 5회(1,283회 중).
+- 차원 150에서는 한 풀이가 181회(1프로세스), 194회(4프로세스)까지 갔으므로 Krylov 벡터 150개를 다 채우고 재시작도 했다. 차원 5에서는 한 풀이가 534회까지 갔다(재시작 100번 이상).
 
 CUDA 빌드 (실측. GPU가 없으므로 컴파일·링크까지다):
 
