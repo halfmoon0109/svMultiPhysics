@@ -10,3 +10,5 @@ petscrc  text eol=lf
 *.sbatch text eol=lf
 # Small text inputs of this study (inflow waveform) are kept as plain files, not Git LFS.
 *.dat !filter !diff !merge text eol=lf
+# Figures are small; keep them in plain git (no LFS), like studies/graft_fsi
+figures/*.png -filter -diff -merge -text

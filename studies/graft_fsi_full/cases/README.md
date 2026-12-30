@@ -4,6 +4,9 @@
 (FSI `2_fsi`만 같은 소스를 PETSc로 빌드한 `SVMP_VERSION=2026-12-petsc`, 아래 실행의 PETSc 빌드),
 우회 방법은 `checks/prestrain_tube/README.md`와 같다. 값을 바꿀 곳은 XML 안에 `수정:` 주석으로 표시했다.
 
+설정 정리 그림(경계조건, 입구 파형, RCR, MULF prestrain)은 `../figures/`, 같은 내용의 슬라이드는 `../docs/graft_fsi_setup.pptx`에 있다
+(그림은 `scripts/make_figures.py`로 만든다).
+
 | 폴더 | 내용 |
 |---|---|
 | `inflow/` | 입구 유량 `inlet_flow.dat`와 요약 `inflow_summary.txt` (`scripts/make_inflow.py`로 만듦) |
