@@ -6,7 +6,8 @@ usage: compare_runs.py REF_EXE NEW_EXE OUTDIR [case ...]
 
   REF_EXE   svmultiphysics built from sources without the device solver
   NEW_EXE   svmultiphysics built from this tree
-  OUTDIR    where the runs are made (a copy of each case per run)
+  OUTDIR    where the runs are made (a copy of each case per run: its
+            files, and links to its folders)
   case      directories below tests/cases; default: the four FSI pipe cases
 
 Environment:
@@ -19,12 +20,16 @@ Environment:
               executable and the input file are put after it, for example
               "srun -n" (default: mpirun --oversubscribe -np, with
               --allow-run-as-root for root, and with -x for every switch
-              of the configuration)
+              of the configuration). It has to hand the environment it
+              is started in on to every process: the switches reach the
+              solver that way and no other
   DEVICE_ENV  space-separated NAME=VALUE pairs added to the environment of
               every run with a device, for example "SV_FSILS_DEVICE_SYNC=1"
   PAIRS       space-separated pairs A:B of configurations; a run of A is
               also compared with the run of B (default
-              "cuda_mgs:host_mgs_grid cuda_cgs2:host_cgs2_grid")
+              "cuda_mgs:host_mgs_grid cuda_cgs2:host_cgs2_grid"). When A
+              is among CONFIGS and B is not, a line says that the pair
+              was not compared
 
 For every case and number of processes:
   ref               REF_EXE
@@ -54,6 +59,22 @@ Each run is compared with 'ref' at the same number of processes:
 'IDENTICAL' means no field and no history row differs. For a run that
 'differs' the numbers that follow say by how much.
 
+A comparison says something about the device solver only if the run used
+it. The script reads that from the closing line of the device solver in
+the output of each run ("N solve(s) on the device ..."):
+  - a configuration with a device whose run has no such line, or 0 solves
+    on the device, gets 'NO SOLVE RAN ON THE DEVICE' in place of a
+    comparison (NEW_EXE is not the build with the device solver, the
+    launcher did not hand the switches on, or the device solver left every
+    solve of this case to the CPU solver), and its pairs are not compared;
+  - 'ref' or 'off' with solves on a device gets 'RAN ON A DEVICE WITHOUT A
+    SWITCH' (something outside this script sets the switches).
+
+The exit status is 0 when every run ended with exit status 0, wrote its
+output and used the device if and only if its configuration asks for one;
+1 otherwise. Runs that differ from 'ref' do not change it: cgs2 and the
+order of summation of a GPU differ from FSILS by rounding.
+
 On a machine with fewer cores than processes, or one that other programs
 use, set OMPI_MCA_mpi_yield_when_idle=1 for Open MPI (the launcher hands
 it on): processes that wait for a message then give up the processor
@@ -71,7 +92,7 @@ import time
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CASES_DIR = os.environ.get('CASES_DIR') or os.path.join(HERE, '..', 'cases')
+CASES_DIR = os.path.abspath(os.environ.get('CASES_DIR') or os.path.join(HERE, '..', 'cases'))
 DEFAULT_CASES = ['fsi/pipe_3d', 'fsi/pipe_RCR_3d', 'fsi_ustruct/pipe_3d', 'fsi_ustruct/pipe_RCR_3d']
 
 
@@ -96,22 +117,44 @@ CONFIGS = [
 NEED_GPU = ('cuda_mgs', 'cuda_cgs2')
 
 
+def launcher():
+    """The words of LAUNCHER, or None for the default (mpirun)."""
+    return os.environ.get('LAUNCHER', '').split() or None
+
+
+def device_env():
+    """The NAME=VALUE pairs of DEVICE_ENV as a list of (name, value); None for a word that is not such a pair."""
+    pairs = []
+    for word in os.environ.get('DEVICE_ENV', '').split():
+        name, eq, value = word.partition('=')
+        if not name or not eq:
+            return None
+        pairs.append((name, value))
+    return pairs
+
+
 def run(case, name, exe, env, nprocs, out):
     d = os.path.join(out, '%s_%s_%d' % (case.replace('/', '-'), name, nprocs))
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
+    # The run folder gets the files of the case, without its pictures, films
+    # and stored results, and links to its folders (the mesh), without the
+    # output folders of a run that was made in the case folder itself.
     src = os.path.join(CASES_DIR, case)
-    os.symlink(os.path.join(src, 'mesh'), os.path.join(d, 'mesh'))
-    for f in os.listdir(src):
-        if f.endswith('.xml') or f.endswith('.dat') or f.endswith('.txt'):
-            shutil.copy(os.path.join(src, f), d)
+    for f in sorted(os.listdir(src)):
+        path = os.path.join(src, f)
+        if os.path.isdir(path):
+            if not re.fullmatch(r'\d+-procs', f):
+                os.symlink(path, os.path.join(d, f))
+        elif not (f.startswith('result_') or f.lower().endswith(('.png', '.gif', '.jpg', '.jpeg', '.avi', '.mp4'))):
+            shutil.copy(path, d)
     e = {k: v for k, v in os.environ.items() if not k.startswith('SV_FSILS_')}
     env = dict(env)
     if env:
-        env.update(pair.split('=', 1) for pair in os.environ.get('DEVICE_ENV', '').split())
+        env.update(device_env())
     e.update(env)
-    if os.environ.get('LAUNCHER'):
-        cmd = os.environ['LAUNCHER'].split() + [str(nprocs)]
+    if launcher():
+        cmd = launcher() + [str(nprocs)]
     else:
         cmd = ['mpirun']
         if os.geteuid() == 0:
@@ -146,6 +189,17 @@ def linear_iterations(history):
         except ValueError:
             pass
     return total
+
+
+def device_summary(d):
+    """What the closing line of the device solver in the output of the run in d says:
+    (solves on the device, GMRES, CG, left to the CPU solver), or None without such a line."""
+    found = None
+    for ln in open(os.path.join(d, 'run.log'), errors='replace'):
+        m = re.search(r'(\d+) solve\(s\) on the device \((\d+) GMRES, (\d+) CG\), (\d+) left to the CPU', ln)
+        if m:
+            found = tuple(int(x) for x in m.groups())
+    return found
 
 
 def compare(ref, new, nprocs):
@@ -185,7 +239,6 @@ def main():
     exe = {'ref': os.path.abspath(sys.argv[1]), 'new': os.path.abspath(sys.argv[2])}
     out = os.path.abspath(sys.argv[3])
     cases = sys.argv[4:] or DEFAULT_CASES
-    nps = [int(x) for x in os.environ.get('NPS', '1 2 4').split()]
     known = [name for name, _, _ in CONFIGS]
     chosen = os.environ.get('CONFIGS', '').split() or [name for name in known if name not in NEED_GPU]
     pairs = [pair.split(':', 1) for pair in
@@ -194,36 +247,90 @@ def main():
     if unknown or any(len(pair) != 2 for pair in pairs):
         sys.exit('CONFIGS and PAIRS take the names %s (PAIRS as A:B); not understood: %s'
                  % (' '.join(known), ' '.join(unknown) or os.environ.get('PAIRS')))
+
+    # Everything else that can be wrong in what was given, before the first
+    # run and not after some of them.
+    try:
+        nps = [int(x) for x in os.environ.get('NPS', '1 2 4').split()]
+    except ValueError:
+        nps = []
+    if not nps or min(nps) < 1:
+        sys.exit('NPS takes numbers of processes, for example "1 2 4"; not understood: ' + os.environ.get('NPS', ''))
+    if device_env() is None:
+        sys.exit('DEVICE_ENV takes NAME=VALUE pairs, for example "SV_FSILS_DEVICE_SYNC=1"; not understood: '
+                 + os.environ['DEVICE_ENV'])
+    first = (launcher() or ['mpirun'])[0]
+    if shutil.which(first) is None:
+        sys.exit("the launcher '%s' is not found (%s)"
+                 % (first, 'LAUNCHER' if launcher() else 'the default; LAUNCHER names another, for example "srun -n"'))
+    for which, what in (('ref', 'REF_EXE'), ('new', 'NEW_EXE')):
+        if not (os.path.isfile(exe[which]) and os.access(exe[which], os.X_OK)):
+            sys.exit('%s is not a program that can be run: %s' % (what, exe[which]))
+    for case in cases:
+        src = os.path.join(CASES_DIR, case)
+        if not (os.path.isfile(os.path.join(src, 'solver.xml')) and os.path.isdir(os.path.join(src, 'mesh'))):
+            sys.exit('no solver.xml and mesh folder in %s: the name of the case or CASES_DIR is not right' % src)
+
     os.makedirs(out, exist_ok=True)
+    failed = 0
     for case in cases:
         for nprocs in nps:
             ref = None
             made = {}
+            not_on_device = set()
             for name, which, env in CONFIGS:
                 if name != 'ref' and name not in chosen:
                     continue
                 d, rc = run(case, name, exe[which], env, nprocs, out)
                 made[name] = d
-                log = open(os.path.join(d, 'run.log')).read()
-                summary = ''
-                for ln in log.splitlines():
-                    m = re.search(r'(\d+) solve\(s\) on the device \((\d+) GMRES, (\d+) CG\), (\d+) left to the CPU', ln)
-                    if m:
-                        summary = 'device solves %s (GMRES %s, CG %s), on the CPU %s' % m.groups()
+                dev = device_summary(d)
+                summary = 'device solves %d (GMRES %d, CG %d), on the CPU %d' % dev if dev else ''
+                where = '%-24s np %d %-17s exit %s' % (case, nprocs, name, rc)
                 if name == 'ref':
                     ref = d
+                if rc != 0:
+                    failed += 1
+                if rc == 0 and env and (dev is None or dev[0] == 0):
+                    # The run says nothing about the device solver, whatever its numbers are.
+                    failed += 1
+                    not_on_device.add(name)
+                    if dev is None:
+                        why = ('its output has no line of the device solver: is NEW_EXE the build with the device solver, '
+                               'and does the launcher hand SV_FSILS_DEVICE on to the processes?')
+                    else:
+                        why = ("the device solver left all %d solve(s) to the CPU solver: see the lines 'not on the device' "
+                               'in %s' % (dev[3], os.path.join(d, 'run.log')))
+                    print('%s  NO SOLVE RAN ON THE DEVICE: %s' % (where, why), flush=True)
+                elif rc == 0 and not env and dev is not None and dev[0] > 0:
+                    failed += 1
+                    print('%s  RAN ON A DEVICE WITHOUT A SWITCH (%s): something outside this script sets SV_FSILS_DEVICE '
+                          'for the processes' % (where, summary), flush=True)
+                elif name == 'ref':
                     n = len(rows('%s/%d-procs/histor.dat' % (d, nprocs))) if rc == 0 else 0
-                    print('%-24s np %d %-17s exit %s  history rows %d' % (case, nprocs, name, rc, n), flush=True)
+                    print('%s  history rows %d' % (where, n), flush=True)
                 else:
-                    print('%-24s np %d %-17s exit %s  %s  %s' % (case, nprocs, name, rc, compare(ref, d, nprocs), summary),
-                          flush=True)
-                err = open(os.path.join(d, 'run.err')).read().strip()
+                    verdict = compare(ref, d, nprocs)
+                    if rc == 0 and verdict.startswith('NO OUTPUT'):
+                        failed += 1
+                    print('%s  %s  %s' % (where, verdict, summary), flush=True)
+                err = open(os.path.join(d, 'run.err'), errors='replace').read().strip()
                 if err:
                     print('      stderr: ' + err[:400].replace('\n', ' | '), flush=True)
             for a, b in pairs:
-                if a in made and b in made:
-                    print('%-24s np %d %-17s against %s:  %s'
-                          % (case, nprocs, a, b, compare(made[b], made[a], nprocs)), flush=True)
+                if a not in made:
+                    continue
+                where = '%-24s np %d %-17s against %s:' % (case, nprocs, a, b)
+                if b not in made:
+                    print('%s  not compared: %s is not among CONFIGS' % (where, b), flush=True)
+                elif a in not_on_device or b in not_on_device:
+                    print('%s  not compared: %s did not run on a device'
+                          % (where, ' and '.join(x for x in (a, b) if x in not_on_device)), flush=True)
+                else:
+                    print('%s  %s' % (where, compare(made[b], made[a], nprocs)), flush=True)
+    if failed:
+        print('%d run(s) failed, wrote no output, or did not use the device as their configuration asks (see above)'
+              % failed, flush=True)
+        sys.exit(1)
 
 
 main()
