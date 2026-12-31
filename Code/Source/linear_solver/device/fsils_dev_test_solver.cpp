@@ -875,12 +875,18 @@ struct BackendUnderTest
   std::unique_ptr<fsils_dev::Backend> be;
 };
 
+// A CUDA back end is told the place of this process among those of its
+// node, as the solver layer tells the one it makes: a process then uses one
+// device in the whole program.
+//
 std::unique_ptr<fsils_dev::Backend> make_backend(const bool grid, const bool reverse)
 {
   fsils_dev::Options options;
   options.grid_reduce = grid;
   options.reverse = reverse;
   if (args.backend == "cuda") {
+    options.local_rank = local_rank;
+    options.local_size = local_size;
     return std::unique_ptr<fsils_dev::Backend>(fsils_dev::make_cuda_backend(options));
   }
   return std::unique_ptr<fsils_dev::Backend>(fsils_dev::make_host_backend(options));
@@ -3425,11 +3431,16 @@ void test_dispatch(const std::vector<Mesh>& meshes)
   }
 
   // 'cuda' in a program built without the CUDA back end. Whether this is
-  // such a program is asked of make_cuda_backend() itself.
+  // such a program is asked of make_cuda_backend() itself (in a program
+  // with the CUDA back end the question makes a back end for a moment: on
+  // the device of this process, not on device 0 for all of them).
   {
     std::string built;
     try {
-      const std::unique_ptr<fsils_dev::Backend> probed(fsils_dev::make_cuda_backend(fsils_dev::Options()));
+      fsils_dev::Options probe;
+      probe.local_rank = local_rank;
+      probe.local_size = local_size;
+      const std::unique_ptr<fsils_dev::Backend> probed(fsils_dev::make_cuda_backend(probe));
     } catch (const std::exception& e) {
       built = e.what();
     }

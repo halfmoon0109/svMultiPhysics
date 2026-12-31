@@ -30,7 +30,8 @@
 //
 // Each process runs everything for itself; there is no MPI call in this
 // file. The random data are seeded with the rank, so that more processes
-// see more data.
+// see more data. With --backend cuda each process uses the device the
+// solver would give it (see local_rank in fsils_dev_test.h).
 //
 // Under the address sanitizer run with
 //   ASAN_OPTIONS=allocator_may_return_null=1
@@ -2767,7 +2768,10 @@ void test_spy()
 //--------------
 // make_backend
 //--------------
-// A new back end of the kind of this pass.
+// A new back end of the kind of this pass. A CUDA back end is told the
+// place of this process among those of its node, as the solver layer tells
+// it: the processes of a run are spread over the devices of the node, and
+// each uses in part 1 the device it uses in part 2.
 //
 Backend* make_backend(const Pass& pass, const bool sync = false)
 {
@@ -2775,7 +2779,12 @@ Backend* make_backend(const Pass& pass, const bool sync = false)
   o.grid_reduce = pass.grid;
   o.reverse = pass.reverse;
   o.sync = sync;
-  return pass.cuda ? fsils_dev::make_cuda_backend(o) : fsils_dev::make_host_backend(o);
+  if (pass.cuda) {
+    o.local_rank = local_rank;
+    o.local_size = local_size;
+    return fsils_dev::make_cuda_backend(o);
+  }
+  return fsils_dev::make_host_backend(o);
 }
 
 //-------
@@ -5126,6 +5135,10 @@ void run_backend_tests()
       check(false, "make_cuda_backend: the CUDA back end can be made", e.what());
       return;
     }
+    // Which device this process uses: every process says so, for a look at
+    // how a run is spread over the devices of its nodes.
+    std::printf("[rank %d] part 1 runs on: %s\n", rank, be->describe().c_str());
+    std::fflush(stdout);
     pass.be = be.get();
     run_backend_pass(pass);
     accepted("destructor, cuda: the back end of the pass", [&]() { be.reset(); });
