@@ -8,7 +8,8 @@ usage: compare_runs.py REF_EXE NEW_EXE OUTDIR [case ...]
   NEW_EXE   svmultiphysics built from this tree
   OUTDIR    where the runs are made (a copy of each case per run: its
             files, and links to its folders)
-  case      directories below tests/cases; default: the four FSI pipe cases
+  case      directories below tests/cases, each with a solver.xml; default:
+            the four FSI pipe cases
 
 Environment:
   NPS         the numbers of MPI processes (default "1 2 4")
@@ -24,7 +25,11 @@ Environment:
               is started in on to every process: the switches reach the
               solver that way and no other
   DEVICE_ENV  space-separated NAME=VALUE pairs added to the environment of
-              every run with a device, for example "SV_FSILS_DEVICE_SYNC=1"
+              every run with a device, for example "SV_FSILS_DEVICE_SYNC=1".
+              Not the three switches that make a configuration what it is
+              (SV_FSILS_DEVICE, SV_FSILS_DEVICE_ORTH, SV_FSILS_DEVICE_REDUCE).
+              SV_FSILS_DEVICE_ID, which the host back end refuses, is given
+              to the cuda configurations only
   PAIRS       space-separated pairs A:B of configurations; a run of A is
               also compared with the run of B (default
               "cuda_mgs:host_mgs_grid cuda_cgs2:host_cgs2_grid"). When A
@@ -53,27 +58,41 @@ example
 Each run is compared with 'ref' at the same number of processes:
   - the last restart file, field by field (8 bytes each). Fields that hold a
     time are left out; they are found by value: the CPU time at bytes 40..47
-    and doubles that are a wall-clock time of today.
+    and doubles that are a wall-clock time of today. Bytes after the last
+    whole field (the restart file of a case with RIS or URIS surfaces ends
+    with some) are compared as bytes, and the line says so.
   - the convergence history without its time columns, and the totals of the
     linear iterations per equation.
-'IDENTICAL' means no field and no history row differs. For a run that
-'differs' the numbers that follow say by how much.
+'IDENTICAL' means no field, no byte after the last field and no history row
+differs. For a run that 'differs' the numbers that follow say by how much.
+Restart files of two sizes are 'NOT COMPARED': that is no difference of
+rounding. The files are looked for where the solver.xml of the case puts
+them (Save_results_in_folder, Restart_file_name; by default <N>-procs and
+stFile).
 
 A comparison says something about the device solver only if the run used
-it. The script reads that from the closing line of the device solver in
-the output of each run ("N solve(s) on the device ..."):
-  - a configuration with a device whose run has no such line, or 0 solves
+it, and used it as its configuration says. The script reads that from two
+lines of the device solver in the output of each run, the one of its first
+solve ("GMRES and CG of FSILS run on a device ...") and its closing line
+("N solve(s) on the device ..."):
+  - a configuration with a device whose run has no closing line, or 0 solves
     on the device, gets 'NO SOLVE RAN ON THE DEVICE' in place of a
     comparison (NEW_EXE is not the build with the device solver, the
     launcher did not hand the switches on, or the device solver left every
-    solve of this case to the CPU solver), and its pairs are not compared;
+    solve of this case to the CPU solver);
+  - one whose first line names another back end, orthogonalisation or order
+    of summation than the configuration gets 'DID NOT RUN AS ITS
+    CONFIGURATION' (something outside this script sets the switches);
   - 'ref' or 'off' with solves on a device gets 'RAN ON A DEVICE WITHOUT A
-    SWITCH' (something outside this script sets the switches).
+    SWITCH' (the same).
+The pairs of such a run, and those of a run that did not end with exit
+status 0, are not compared; when 'ref' is such a run, no run is compared
+with it.
 
-The exit status is 0 when every run ended with exit status 0, wrote its
-output and used the device if and only if its configuration asks for one;
-1 otherwise. Runs that differ from 'ref' do not change it: cgs2 and the
-order of summation of a GPU differ from FSILS by rounding.
+The exit status is 0 when every run ended with exit status 0, wrote output
+that could be compared and used the device if and only if, and as, its
+configuration asks; 1 otherwise. Runs that differ from 'ref' do not change
+it: cgs2 and the order of summation of a GPU differ from FSILS by rounding.
 
 On a machine with fewer cores than processes, or one that other programs
 use, set OMPI_MCA_mpi_yield_when_idle=1 for Open MPI (the launcher hands
@@ -88,6 +107,7 @@ import shutil
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 import numpy as np
 
@@ -115,6 +135,10 @@ CONFIGS = [
     ('cuda_cgs2', 'new', cuda('cgs2')),
 ]
 NEED_GPU = ('cuda_mgs', 'cuda_cgs2')
+# The switches that make a configuration what it is, and the one that only
+# the CUDA back end takes.
+CONFIG_SWITCHES = ('SV_FSILS_DEVICE', 'SV_FSILS_DEVICE_ORTH', 'SV_FSILS_DEVICE_REDUCE')
+CUDA_ONLY = ('SV_FSILS_DEVICE_ID',)
 
 
 def launcher():
@@ -133,25 +157,55 @@ def device_env():
     return pairs
 
 
-def run(case, name, exe, env, nprocs, out):
+def output_names(case):
+    """Where a run of the case puts what is compared, as its solver.xml says:
+    the folder of the results (None for the default, <N>-procs) and the
+    name of the restart file without '_last.bin'. ValueError says what of
+    it this script cannot work with."""
+    path = os.path.join(CASES_DIR, case, 'solver.xml')
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError as ex:
+        raise ValueError('%s cannot be read as XML (%s)' % (path, ex))
+
+    def text(tag):
+        found = next(root.iter(tag), None)
+        return (found.text or '').strip(' \t\r\n') if found is not None else ''
+
+    folder = text('Save_results_in_folder') or None
+    if folder is not None:
+        parts = os.path.normpath(folder).split(os.sep)
+        if os.path.isabs(folder) or parts[0] in ('..', '.'):
+            raise ValueError('%s sets Save_results_in_folder to %s: every run would write to the same folder. '
+                             'A folder inside the run folder can be compared' % (path, folder))
+    return folder, text('Restart_file_name') or 'stFile'
+
+
+def output_dir(d, names, nprocs):
+    return os.path.join(d, names[0] or '%d-procs' % nprocs)
+
+
+def run(case, name, exe, env, nprocs, out, names):
     d = os.path.join(out, '%s_%s_%d' % (case.replace('/', '-'), name, nprocs))
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
     # The run folder gets the files of the case, without its pictures, films
     # and stored results, and links to its folders (the mesh), without the
-    # output folders of a run that was made in the case folder itself.
+    # output folders of a run that was made in the case folder itself: a run
+    # would write through such a link, every run to the same folder.
     src = os.path.join(CASES_DIR, case)
+    own = os.path.normpath(names[0]).split(os.sep)[0] if names[0] else None
     for f in sorted(os.listdir(src)):
         path = os.path.join(src, f)
         if os.path.isdir(path):
-            if not re.fullmatch(r'\d+-procs', f):
+            if not re.fullmatch(r'\d+-procs', f) and f != own:
                 os.symlink(path, os.path.join(d, f))
         elif not (f.startswith('result_') or f.lower().endswith(('.png', '.gif', '.jpg', '.jpeg', '.avi', '.mp4'))):
             shutil.copy(path, d)
     e = {k: v for k, v in os.environ.items() if not k.startswith('SV_FSILS_')}
     env = dict(env)
     if env:
-        env.update(device_env())
+        env.update((k, v) for k, v in device_env() if name in NEED_GPU or k not in CUDA_ONLY)
     e.update(env)
     if launcher():
         cmd = launcher() + [str(nprocs)]
@@ -202,18 +256,45 @@ def device_summary(d):
     return found
 
 
-def compare(ref, new, nprocs):
+def device_start(d):
+    """What the line of the first solve on a device in the output of the run in d names, as the switches that
+    ask for it: {'SV_FSILS_DEVICE': ..., 'SV_FSILS_DEVICE_ORTH': ..., 'SV_FSILS_DEVICE_REDUCE': ...}, with '?'
+    for what the line does not say; None without such a line."""
+    for ln in open(os.path.join(d, 'run.log'), errors='replace'):
+        if 'GMRES and CG of FSILS run on a device' not in ln:
+            continue
+        orth = re.search(r'; orthogonalisation (\w+)', ln)
+        said = {'SV_FSILS_DEVICE': 'cuda' if 'CUDA device' in ln else 'host' if 'host back end' in ln else '?',
+                'SV_FSILS_DEVICE_ORTH': orth.group(1) if orth else '?'}
+        if said['SV_FSILS_DEVICE'] == 'host':
+            said['SV_FSILS_DEVICE_REDUCE'] = ('grid' if 'in the order of a CUDA grid' in ln
+                                              else 'serial' if 'in the order of FSILS' in ln else '?')
+        return said
+    return None
+
+
+def compare(ref, new):
+    """Compares the output of two runs, each given by the folder of its results and the name of its restart file."""
     try:
-        a = open('%s/%d-procs/stFile_last.bin' % (ref, nprocs), 'rb').read()
-        b = open('%s/%d-procs/stFile_last.bin' % (new, nprocs), 'rb').read()
-        ha = rows('%s/%d-procs/histor.dat' % (ref, nprocs))
-        hb = rows('%s/%d-procs/histor.dat' % (new, nprocs))
+        a = open(os.path.join(ref[0], ref[1] + '_last.bin'), 'rb').read()
+        b = open(os.path.join(new[0], new[1] + '_last.bin'), 'rb').read()
+        ha = rows(os.path.join(ref[0], 'histor.dat'))
+        hb = rows(os.path.join(new[0], 'histor.dat'))
     except FileNotFoundError as ex:
         return 'NO OUTPUT (%s)' % ex.filename
-    if len(a) != len(b) or len(a) % 8 or len(a) == 0:
-        return 'restart files differ in size or are not made of 8-byte fields (%d, %d)' % (len(a), len(b))
-    za, zb = np.frombuffer(a, dtype=np.float64), np.frombuffer(b, dtype=np.float64)
-    ua, ub = np.frombuffer(a, dtype=np.uint64), np.frombuffer(b, dtype=np.uint64)
+    for data, of in ((a, ref), (b, new)):
+        if len(data) < 48:
+            return 'NO OUTPUT (%s has %d bytes)' % (os.path.join(of[0], of[1] + '_last.bin'), len(data))
+    la, lb = linear_iterations(ha), linear_iterations(hb)
+    at_limit = sum(1 for r in hb if r[3].endswith('!'))
+    its = ' '.join('%s %s/%s' % (k, la.get(k), lb.get(k)) for k in sorted(set(la) | set(lb)))
+    history = ('history rows %d/%d identical %s  linear iterations ref/new: %s  rows at the iteration limit %d'
+               % (len(ha), len(hb), ha == hb, its, at_limit))
+    if len(a) != len(b):
+        return 'NOT COMPARED: the restart files have %d and %d bytes  %s' % (len(a), len(b), history)
+    whole = len(a) - len(a) % 8
+    za, zb = np.frombuffer(a[:whole], dtype=np.float64), np.frombuffer(b[:whole], dtype=np.float64)
+    ua, ub = np.frombuffer(a[:whole], dtype=np.uint64), np.frombuffer(b[:whole], dtype=np.uint64)
     now = time.time()
     with np.errstate(invalid='ignore'):
         timef = ((za > now - 3e5) & (za < now + 3e5)) | ((zb > now - 3e5) & (zb < now + 3e5))
@@ -224,13 +305,14 @@ def compare(ref, new, nprocs):
         fin = np.isfinite(za) & np.isfinite(zb) & (np.abs(za) < 1e200) & (np.abs(zb) < 1e200) & ~timef
         big = np.abs(za[fin]).max() if fin.any() else 0.0
         rel = float(np.abs(za[fin] - zb[fin]).max() / big) if big > 0 else 0.0
-    la, lb = linear_iterations(ha), linear_iterations(hb)
-    at_limit = sum(1 for r in hb if r[3].endswith('!'))
-    its = ' '.join('%s %s/%s' % (k, la.get(k), lb.get(k)) for k in sorted(set(la) | set(lb)))
-    verdict = 'IDENTICAL' if (nfield == 0 and ha == hb) else 'differs'
-    return ('%-9s fields differing %6d of %d (%d time fields left out)  max|diff|/max|value| %8.1e  '
-            'history rows %d/%d identical %s  linear iterations ref/new: %s  rows at the iteration limit %d'
-            % (verdict, nfield, len(za), int(timef.sum()), rel, len(ha), len(hb), ha == hb, its, at_limit))
+    # What follows the last whole field: a case with RIS or URIS surfaces
+    # ends its restart file with flags of one byte each.
+    rest = ''
+    if whole < len(a):
+        rest = '  the %d byte(s) after the last field %s' % (len(a) - whole, 'equal' if a[whole:] == b[whole:] else 'DIFFER')
+    verdict = 'IDENTICAL' if (nfield == 0 and a[whole:] == b[whole:] and ha == hb) else 'differs'
+    return ('%-9s fields differing %6d of %d (%d time fields left out)%s  max|diff|/max|value| %8.1e  %s'
+            % (verdict, nfield, len(za), int(timef.sum()), rest, rel, history))
 
 
 def main():
@@ -259,6 +341,10 @@ def main():
     if device_env() is None:
         sys.exit('DEVICE_ENV takes NAME=VALUE pairs, for example "SV_FSILS_DEVICE_SYNC=1"; not understood: '
                  + os.environ['DEVICE_ENV'])
+    taken = [k for k, _ in device_env() if k in CONFIG_SWITCHES]
+    if taken:
+        sys.exit('DEVICE_ENV cannot set %s: the configurations do (CONFIGS chooses among them), and a run would '
+                 'be reported under the name of a configuration it did not have' % ' and '.join(taken))
     first = (launcher() or ['mpirun'])[0]
     if shutil.which(first) is None:
         sys.exit("the launcher '%s' is not found (%s)"
@@ -266,10 +352,15 @@ def main():
     for which, what in (('ref', 'REF_EXE'), ('new', 'NEW_EXE')):
         if not (os.path.isfile(exe[which]) and os.access(exe[which], os.X_OK)):
             sys.exit('%s is not a program that can be run: %s' % (what, exe[which]))
+    names = {}
     for case in cases:
         src = os.path.join(CASES_DIR, case)
-        if not (os.path.isfile(os.path.join(src, 'solver.xml')) and os.path.isdir(os.path.join(src, 'mesh'))):
-            sys.exit('no solver.xml and mesh folder in %s: the name of the case or CASES_DIR is not right' % src)
+        if not os.path.isfile(os.path.join(src, 'solver.xml')):
+            sys.exit('no solver.xml in %s: the name of the case or CASES_DIR is not right' % src)
+        try:
+            names[case] = output_names(case)
+        except ValueError as ex:
+            sys.exit(str(ex))
 
     os.makedirs(out, exist_ok=True)
     failed = 0
@@ -277,41 +368,67 @@ def main():
         for nprocs in nps:
             ref = None
             made = {}
-            not_on_device = set()
+            bad = set()    # runs that count for the exit status
+            unusable = {}  # why the pairs of a run are not compared
             for name, which, env in CONFIGS:
                 if name != 'ref' and name not in chosen:
                     continue
-                d, rc = run(case, name, exe[which], env, nprocs, out)
-                made[name] = d
+                d, rc = run(case, name, exe[which], env, nprocs, out, names[case])
+                result = (output_dir(d, names[case], nprocs), names[case][1])
+                made[name] = result
                 dev = device_summary(d)
                 summary = 'device solves %d (GMRES %d, CG %d), on the CPU %d' % dev if dev else ''
                 where = '%-24s np %d %-17s exit %s' % (case, nprocs, name, rc)
                 if name == 'ref':
-                    ref = d
+                    ref = result
                 if rc != 0:
-                    failed += 1
-                if rc == 0 and env and (dev is None or dev[0] == 0):
-                    # The run says nothing about the device solver, whatever its numbers are.
-                    failed += 1
-                    not_on_device.add(name)
-                    if dev is None:
-                        why = ('its output has no line of the device solver: is NEW_EXE the build with the device solver, '
-                               'and does the launcher hand SV_FSILS_DEVICE on to the processes?')
-                    else:
-                        why = ("the device solver left all %d solve(s) to the CPU solver: see the lines 'not on the device' "
-                               'in %s' % (dev[3], os.path.join(d, 'run.log')))
-                    print('%s  NO SOLVE RAN ON THE DEVICE: %s' % (where, why), flush=True)
-                elif rc == 0 and not env and dev is not None and dev[0] > 0:
-                    failed += 1
-                    print('%s  RAN ON A DEVICE WITHOUT A SWITCH (%s): something outside this script sets SV_FSILS_DEVICE '
-                          'for the processes' % (where, summary), flush=True)
+                    bad.add(name)
+                    unusable[name] = 'ended with exit status %s' % rc
+
+                # Did the run use the device as its configuration says? A run
+                # that failed may have ended before its closing line.
+                short = why = None
+                if env and dev is None and rc == 0:
+                    short = 'did not run on a device'
+                    why = ('NO SOLVE RAN ON THE DEVICE: its output has no line of the device solver: is NEW_EXE the build '
+                           'with the device solver, and does the launcher hand SV_FSILS_DEVICE on to the processes?')
+                elif env and dev is not None and dev[0] == 0:
+                    short = 'did not run on a device'
+                    why = ("NO SOLVE RAN ON THE DEVICE: the device solver left all %d solve(s) to the CPU solver: see the "
+                           "lines 'not on the device' in %s" % (dev[3], os.path.join(d, 'run.log')))
+                elif env and dev is not None:
+                    said = device_start(d) or {}
+                    asked = dict(env)
+                    asked.setdefault('SV_FSILS_DEVICE_REDUCE', said.get('SV_FSILS_DEVICE_REDUCE'))
+                    other = ['%s=%s' % (k, said.get(k, '?')) for k in CONFIG_SWITCHES if said.get(k) != asked[k]]
+                    if other:
+                        short = 'did not run as its configuration'
+                        why = ('DID NOT RUN AS ITS CONFIGURATION (%s): the line of its first solve on a device in %s names '
+                               '%s: something outside this script sets the switches of the device solver for the processes'
+                               % (summary, os.path.join(d, 'run.log'), ' '.join(other)))
+                elif not env and dev is not None and dev[0] > 0:
+                    short = 'ran on a device'
+                    why = ('RAN ON A DEVICE WITHOUT A SWITCH (%s): something outside this script sets SV_FSILS_DEVICE '
+                           'for the processes' % summary)
+                if why:
+                    bad.add(name)
+                    unusable.setdefault(name, short)
+                    print('%s  %s' % (where, why), flush=True)
                 elif name == 'ref':
-                    n = len(rows('%s/%d-procs/histor.dat' % (d, nprocs))) if rc == 0 else 0
-                    print('%s  history rows %d' % (where, n), flush=True)
+                    try:
+                        print('%s  history rows %d' % (where, len(rows(os.path.join(result[0], 'histor.dat')))), flush=True)
+                    except FileNotFoundError as ex:
+                        bad.add(name)
+                        print('%s  NO OUTPUT (%s)' % (where, ex.filename), flush=True)
                 else:
-                    verdict = compare(ref, d, nprocs)
-                    if rc == 0 and verdict.startswith('NO OUTPUT'):
-                        failed += 1
+                    if 'ref' in unusable:
+                        verdict = 'not compared: ref ' + unusable['ref']
+                    else:
+                        verdict = compare(ref, result)
+                    if verdict.startswith(('NO OUTPUT', 'NOT COMPARED')):
+                        bad.add(name)
+                    if env and dev is None:
+                        summary = 'no line of the device solver in its output'
                     print('%s  %s  %s' % (where, verdict, summary), flush=True)
                 err = open(os.path.join(d, 'run.err'), errors='replace').read().strip()
                 if err:
@@ -322,15 +439,18 @@ def main():
                 where = '%-24s np %d %-17s against %s:' % (case, nprocs, a, b)
                 if b not in made:
                     print('%s  not compared: %s is not among CONFIGS' % (where, b), flush=True)
-                elif a in not_on_device or b in not_on_device:
-                    print('%s  not compared: %s did not run on a device'
-                          % (where, ' and '.join(x for x in (a, b) if x in not_on_device)), flush=True)
+                elif a in unusable or b in unusable:
+                    print('%s  not compared: %s' % (where, '; '.join('%s %s' % (x, unusable[x]) for x in (a, b)
+                                                                    if x in unusable)), flush=True)
                 else:
-                    print('%s  %s' % (where, compare(made[b], made[a], nprocs)), flush=True)
+                    verdict = compare(made[b], made[a])
+                    if verdict.startswith(('NO OUTPUT', 'NOT COMPARED')):
+                        bad.update((a, b))
+                    print('%s  %s' % (where, verdict), flush=True)
+            failed += len(bad)
     if failed:
-        print('%d run(s) failed, wrote no output, or did not use the device as their configuration asks (see above)'
-              % failed, flush=True)
+        print('%d run(s) failed, wrote no output that could be compared, or did not use the device as their '
+              'configuration asks (see above)' % failed, flush=True)
         sys.exit(1)
-
 
 main()
