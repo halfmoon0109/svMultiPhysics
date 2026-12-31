@@ -123,21 +123,35 @@ set(SV_APPLE_CMAKE_ARGS)
 # is not passed on: an empty value would hide what CMake finds by itself.
 set(SV_CUDA_CMAKE_ARGS)
 if(SV_USE_CUDA)
+  # A setting that was not given with -D is taken from the environment
+  # variable CMake reads for it and kept in the cache, as CMake itself keeps
+  # it for a project that enables CUDA. This project does not enable CUDA;
+  # the inner project does, and it is configured while this one is built,
+  # possibly in another environment and again later, by make when a CMake
+  # file changed. A value CMake takes for false (OFF, 0 ...) counts as not
+  # given.
+  foreach(pair "CMAKE_CUDA_ARCHITECTURES=CUDAARCHS" "CMAKE_CUDA_COMPILER=CUDACXX" "CMAKE_CUDA_HOST_COMPILER=CUDAHOSTCXX"
+      "CMAKE_CUDA_FLAGS=CUDAFLAGS")
+    string(REPLACE "=" ";" pair "${pair}")
+    list(GET pair 0 var)
+    list(GET pair 1 env)
+    if(NOT ${var} AND NOT "$ENV{${env}}" STREQUAL "")
+      set(${var} "$ENV{${env}}" CACHE STRING "From the environment variable ${env} when this project was configured" FORCE)
+    endif()
+  endforeach()
   # The compute capability the kernels are built for must be named (see
-  # Code/CMakeLists.txt). The check is repeated here so that it fails when
-  # this project is configured and not later, in the middle of the build.
-  # The environment variable is handed on as a setting: the inner project
-  # is configured while this one is built, possibly in another environment.
-  # Its value is kept in the cache, as CMake itself keeps it for a project
-  # that enables CUDA: this project is configured again later, by hand or
-  # by make when a CMake file changed, possibly without the variable.
-  if((NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "") AND NOT "$ENV{CUDAARCHS}" STREQUAL "")
-    set(CMAKE_CUDA_ARCHITECTURES "$ENV{CUDAARCHS}" CACHE STRING "Compute capabilities the CUDA kernels are built for" FORCE)
-  endif()
-  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "")
+  # Code/CMakeLists.txt). The checks are repeated here so that they fail
+  # when this project is configured and not later, in the middle of the
+  # build.
+  if(NOT CMAKE_CUDA_ARCHITECTURES)
     message(FATAL_ERROR "SV_USE_CUDA needs the compute capability of the GPUs the solver will run on: add "
       "-DCMAKE_CUDA_ARCHITECTURES=<number> (90 for H100 and GH200, 80 for A100; with CMake 3.24 or later "
       "'native' builds for the GPUs of the machine that builds, if it has any) or set the environment variable CUDAARCHS.")
+  endif()
+  if("${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "native" AND CMAKE_VERSION VERSION_LESS 3.24)
+    message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES=native needs CMake 3.24 or later (this is CMake ${CMAKE_VERSION}). "
+      "Name the compute capability of the GPUs the solver will run on: -DCMAKE_CUDA_ARCHITECTURES=<number> "
+      "(90 for H100 and GH200, 80 for A100).")
   endif()
   foreach(var CMAKE_CUDA_COMPILER CMAKE_CUDA_HOST_COMPILER CMAKE_CUDA_ARCHITECTURES CMAKE_CUDA_FLAGS)
     if(DEFINED ${var} AND NOT "${${var}}" STREQUAL "")

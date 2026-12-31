@@ -43,23 +43,43 @@ if(SV_USE_CUDA)
   # one the CUDA compiler takes its oldest, and a newer GPU then runs the
   # kernels only through the just-in-time compiler of its driver, or not
   # at all.
-  if((NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "") AND "$ENV{CUDAARCHS}" STREQUAL "")
+  # A value CMake takes for false (OFF, 0 ...) counts as not given: CMake
+  # would then add no capability at all.
+  if(NOT CMAKE_CUDA_ARCHITECTURES AND NOT "$ENV{CUDAARCHS}" STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES "$ENV{CUDAARCHS}" CACHE STRING "From the environment variable CUDAARCHS when this project was configured" FORCE)
+  endif()
+  if(NOT CMAKE_CUDA_ARCHITECTURES)
     message(FATAL_ERROR "SV_USE_CUDA needs the compute capability of the GPUs the solver will run on: add "
       "-DCMAKE_CUDA_ARCHITECTURES=<number> (90 for H100 and GH200, 80 for A100; with CMake 3.24 or later "
       "'native' builds for the GPUs of the machine that builds, if it has any) or set the environment variable CUDAARCHS.")
   endif()
+  if("${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "native" AND CMAKE_VERSION VERSION_LESS 3.24)
+    message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES=native needs CMake 3.24 or later (this is CMake ${CMAKE_VERSION}). "
+      "Name the compute capability of the GPUs the solver will run on: -DCMAKE_CUDA_ARCHITECTURES=<number> "
+      "(90 for H100 and GH200, 80 for A100).")
+  endif()
   enable_language(CUDA)
-  # 'native' stands for the GPUs CMake finds on this machine. Where it finds
-  # none (a login node, the build of an image) the CUDA compiler would take
-  # its oldest capability after all, with no more than a warning in the
-  # middle of the build.
+  # 'native' stands for the GPUs CMake found when it enabled CUDA in this
+  # build directory. Where it found none (a login node, the build of an
+  # image) the CUDA compiler would take its oldest capability after all,
+  # with no more than a warning in the middle of the build.
   if("${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "native")
     if(NOT "${CMAKE_CUDA_ARCHITECTURES_NATIVE}" MATCHES "^[0-9]+")
-      message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES is 'native', but CMake found no GPU on this machine "
-        "(${CMAKE_CUDA_ARCHITECTURES_NATIVE}). Name the compute capability of the GPUs the solver will run on: "
-        "-DCMAKE_CUDA_ARCHITECTURES=<number> (90 for H100 and GH200, 80 for A100).")
+      # CMake keeps what it found and does not look again in this build
+      # directory. The answer is forgotten here, so that the next configure
+      # looks again (on a machine where the GPUs are visible, for example).
+      file(REMOVE "${CMAKE_PLATFORM_INFO_DIR}/CMakeCUDACompiler.cmake")
+      message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES is 'native', but CMake found no GPU when it enabled CUDA in "
+        "this build directory. It looks again the next time this is configured: build where the GPUs are visible, or "
+        "name the compute capability of the GPUs the solver will run on: -DCMAKE_CUDA_ARCHITECTURES=<number> "
+        "(90 for H100 and GH200, 80 for A100).")
     endif()
-    message(STATUS "FSILS device solver: CUDA back end for the compute capabilities of this machine (${CMAKE_CUDA_ARCHITECTURES_NATIVE})")
+    # The compiler is given the numbers that were found, not the word. It
+    # would look for GPUs again at every compilation, and a file compiled
+    # later where none is visible would be built for the oldest capability.
+    set(CMAKE_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES_NATIVE}")
+    message(STATUS "FSILS device solver: CUDA back end for the compute capabilities ${CMAKE_CUDA_ARCHITECTURES} "
+      "('native': those of the GPUs CMake found when it enabled CUDA in this build directory)")
   else()
     message(STATUS "FSILS device solver: CUDA back end for the compute capabilities ${CMAKE_CUDA_ARCHITECTURES}")
   endif()
