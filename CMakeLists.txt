@@ -128,8 +128,11 @@ if(SV_USE_CUDA)
   # this project is configured and not later, in the middle of the build.
   # The environment variable is handed on as a setting: the inner project
   # is configured while this one is built, possibly in another environment.
+  # Its value is kept in the cache, as CMake itself keeps it for a project
+  # that enables CUDA: this project is configured again later, by hand or
+  # by make when a CMake file changed, possibly without the variable.
   if((NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "") AND NOT "$ENV{CUDAARCHS}" STREQUAL "")
-    set(CMAKE_CUDA_ARCHITECTURES "$ENV{CUDAARCHS}")
+    set(CMAKE_CUDA_ARCHITECTURES "$ENV{CUDAARCHS}" CACHE STRING "Compute capabilities the CUDA kernels are built for" FORCE)
   endif()
   if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "")
     message(FATAL_ERROR "SV_USE_CUDA needs the compute capability of the GPUs the solver will run on: add "
