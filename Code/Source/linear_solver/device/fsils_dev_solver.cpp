@@ -54,11 +54,18 @@ std::string process_name();
 // Writes one line to stderr with one call. stderr is not buffered, and a C
 // library may hand a formatted line to the system in pieces (glibc 2.39
 // does, 128 bytes at a time): the pieces of processes that speak at the
-// same moment would be mixed in the stderr they share.
+// same moment would be mixed in the stderr they share. Does not throw:
+// without the memory to put the line and its end together, the two are
+// written one after the other.
 //
-void say_stderr(const std::string& line)
+void say_stderr(const std::string& line) noexcept
 {
-  std::fputs((line + "\n").c_str(), stderr);
+  try {
+    std::fputs((line + "\n").c_str(), stderr);
+  } catch (...) {
+    std::fputs(line.c_str(), stderr);
+    std::fputs("\n", stderr);
+  }
   std::fflush(stderr);
 }
 
@@ -274,12 +281,16 @@ System::System(Backend& be, const FSILS_lhsType& lhs, const int dof, Profile& pr
 
 System::~System()
 {
+  // A destructor does not throw: the error is said, by the process it
+  // happened on, and nothing else is done about it. Where there is not
+  // even the memory to put that line together, nothing is said.
   try {
-    release();
-  } catch (const std::exception& e) {
-    // A destructor does not throw: the error is said, by the process it
-    // happened on, and nothing else is done about it.
-    say_stderr("[fsils_dev] " + process_name() + ": " + e.what() + " (while a device copy of an FSILS matrix was destroyed)");
+    try {
+      release();
+    } catch (const std::exception& e) {
+      say_stderr("[fsils_dev] " + process_name() + ": " + e.what() + " (while a device copy of an FSILS matrix was destroyed)");
+    }
+  } catch (...) {
   }
 }
 

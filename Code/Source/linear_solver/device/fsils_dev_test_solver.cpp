@@ -46,6 +46,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <new>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -2558,8 +2559,9 @@ struct Text
 //------------
 // Sends what this process writes to stderr into a datagram socket until
 // stop(): every write call is a message of its own there, so that stop()
-// can say how many calls brought the text. A line that reaches stderr in
-// several calls can be mixed with the lines of other processes.
+// can say how many calls brought the text, and how many bytes each. A line
+// that reaches stderr in several calls can be mixed with the lines of
+// other processes.
 //
 class WriteWatch
 {
@@ -2590,8 +2592,8 @@ class WriteWatch
 
     ~WriteWatch()
     {
-      std::string text;
-      stop(text);
+      std::string text, bytes;
+      stop(text, bytes);
     }
 
     WriteWatch(const WriteWatch&) = delete;
@@ -2602,8 +2604,9 @@ class WriteWatch
       return read_ >= 0;
     }
 
-    // Ends the watch; returns the number of write calls and their text.
-    int stop(std::string& text)
+    // Ends the watch; returns the number of write calls, their text and
+    // the bytes of each call, as "128 + 20".
+    int stop(std::string& text, std::string& bytes)
     {
       if (read_ < 0) {
         return -1;
@@ -2620,6 +2623,7 @@ class WriteWatch
           break;
         }
         text.append(part.data(), static_cast<size_t>(n));
+        bytes += (writes > 0 ? " + " : "") + std::to_string(n);
         writes++;
       }
       close(read_);
@@ -2632,24 +2636,39 @@ class WriteWatch
     int read_ = -1;
 };
 
+// How a text reached stderr: the number of write calls (-1 if stderr could
+// not be watched) and the bytes of each call. Pieces of 128 bytes are what
+// glibc makes of a formatted print to a stream without a buffer; pieces of
+// another fixed size point at a buffer that somebody gave stderr.
+struct Writes
+{
+  int calls = -1;
+  std::string bytes;
+
+  std::string text() const
+  {
+    return calls == 0 ? std::string("no write call") : std::to_string(calls) + " write call(s) of " + bytes + " bytes";
+  }
+};
+
 // What fn() writes to stdout and stderr of this process, and in 'writes'
-// the number of write calls that brought the text of stderr (-1 if stderr
-// cannot be watched that way; its text is then read back from a file).
+// how the text of stderr arrived (calls is -1 if stderr cannot be watched
+// that way; its text is then read back from a file).
 template <class F>
-Text captured_writes(const F& fn, int& writes)
+Text captured_writes(const F& fn, Writes& writes)
 {
   Text text;
+  writes = Writes();
   Capture out(stdout);
   {
     WriteWatch watch;
     if (watch.watching()) {
       fn();
-      writes = watch.stop(text.err);
+      writes.calls = watch.stop(text.err, writes.bytes);
       text.out = out.stop();
       return text;
     }
   }
-  writes = -1;
   Capture err(stderr);
   fn();
   text.err = err.stop();
@@ -2694,12 +2713,61 @@ std::string one_line(std::string text)
   return text;
 }
 
+//------------
+// FailingNew
+//------------
+// Makes allocations of C++ fail on this process while it lives: the one
+// with the given number, counted from 0, or that one and every one after
+// it. The allocation function of the whole test program is defined at the
+// end of this file and asks new_has_to_fail().
+//
+long new_countdown = -1;    // allocations before the one that fails; < 0: none fails
+bool new_fails_on = false;  // those after it fail too
+int new_failures = 0;       // allocations that failed since the last FailingNew began
+
+bool new_has_to_fail()
+{
+  if (new_countdown < 0) {
+    return false;
+  }
+  if (new_countdown > 0) {
+    new_countdown--;
+    return false;
+  }
+  if (!new_fails_on) {
+    new_countdown = -1;
+  }
+  new_failures++;
+  return true;
+}
+
+class FailingNew
+{
+  public:
+    FailingNew(const long at, const bool on)
+    {
+      new_failures = 0;
+      new_fails_on = on;
+      new_countdown = at;
+    }
+
+    ~FailingNew()
+    {
+      new_countdown = -1;
+      new_fails_on = false;
+    }
+
+    FailingNew(const FailingNew&) = delete;
+    FailingNew& operator=(const FailingNew&) = delete;
+};
+
 //----------------------
 // test_release_failure
 //----------------------
 // A device copy that cannot be released when it is destroyed: the back end
 // was shut down first. A destructor does not throw; it writes one line to
 // stderr, which names the process as every error of the device solver does.
+// Neither does it throw when memory runs out while it does so.
 //
 void test_release_failure(const std::vector<Mesh>& meshes)
 {
@@ -2735,7 +2803,7 @@ void test_release_failure(const std::vector<Mesh>& meshes)
   }
   check(error.empty(), where + "the back end shuts down while a Solver still has a copy on it", error);
 
-  int writes = 0;
+  Writes writes;
   const Text text = captured_writes([&] { solver.reset(); }, writes);
   const std::string who = "[fsils_dev] rank " + std::to_string(rank) + " of " + std::to_string(size) + " on ";
   const std::string from = ": [fsils_dev " + args.backend + "] ";
@@ -2745,14 +2813,73 @@ void test_release_failure(const std::vector<Mesh>& meshes)
       && text.err.find(from) != std::string::npos && text.err.find("shut down") != std::string::npos && text.out.empty(),
       where + "a Solver that is destroyed after its back end was shut down writes one line to stderr: the process, the error "
       "of the back end, and that a device copy was being destroyed", one_line(text.err) + " / stdout: " + one_line(text.out));
-  if (writes < 0) {
+  if (writes.calls < 0) {
     not_run(where + "the line reaches stderr with one write call", "stderr of this process cannot be sent to a datagram socket");
   } else {
     // The line is longer than the 128 bytes in which glibc 2.39 hands a
     // formatted line to an unbuffered stream.
-    check(writes == 1 && text.err.size() > 128, where + "the line, of more than 128 bytes, reaches stderr with one write call: "
-        "the lines of several processes cannot be mixed", std::to_string(writes) + " write calls for " + std::to_string(text.err.size())
-        + " bytes");
+    check(writes.calls == 1 && text.err.size() > 128, where + "the line, of more than 128 bytes, reaches stderr with one write call: "
+        "the lines of several processes cannot be mixed", writes.text());
+  }
+
+  // The same while memory runs out: one allocation of C++ fails during the
+  // destruction, or that one and all after it, for every allocation the
+  // destruction makes. An exception that left the destructor would end the
+  // program here. The line is said whole or, where there was no memory to
+  // put it together, not at all; when only the last allocation fails, the
+  // one that joins the line and its end, the two are written one after the
+  // other. Every process makes the same number of tries: each one begins
+  // with a solve.
+  const int tries = 64;
+  for (int mode = 0; mode < 2; mode++) {
+    const bool on = (mode == 1);
+    const std::string how = where + (on ? "an allocation and all after it fail" : "one allocation fails")
+        + " while the copy is destroyed: ";
+    std::string wrong, lastText;
+    Writes lastWrites;
+    int failing = 0, beyond = 0;
+    for (int k = 0; k < tries; k++) {
+      std::unique_ptr<fsils_dev::Backend> doomedBe = make_backend(false, false);
+      std::unique_ptr<fsils_dev::Solver> doomed(new fsils_dev::Solver(*doomedBe, options));
+      device_solve(*doomed, p, 3, c, Val, R0);
+      doomedBe->shutdown();
+      Writes w;
+      int failures = 0;
+      const Text t = captured_writes([&] {
+        const FailingNew memory(k, on);
+        doomed.reset();
+        failures = new_failures;
+      }, w);
+      const bool whole = std::count(t.err.begin(), t.err.end(), '\n') == 1 && t.err.compare(0, who.size(), who) == 0
+          && t.err.size() > tail.size() && t.err.compare(t.err.size() - tail.size() - 1, std::string::npos, tail + "\n") == 0;
+      bool good = t.out.empty();
+      if (failures == 0) {
+        // Beyond the last allocation: the line of the test above.
+        beyond++;
+        good = good && whole && t.err.find("shut down") != std::string::npos && (w.calls < 0 || w.calls == 1);
+      } else {
+        failing++;
+        good = good && beyond == 0 && (whole || t.err.empty()) && (w.calls < 0 || w.calls <= 2);
+        lastText = t.err;
+        lastWrites = w;
+      }
+      if (!good && wrong.empty()) {
+        wrong = "allocation " + std::to_string(k) + " (" + std::to_string(failures) + " failed): " + one_line(t.err) + " / stdout: "
+            + one_line(t.out) + " / " + w.text();
+      }
+    }
+    check(wrong.empty(), how + "the destructor does not throw, and stderr gets the whole line or nothing", wrong);
+    check(failing > 0 && beyond > 0, how + "the tries reach every allocation of the destruction, and go beyond the last",
+        std::to_string(failing) + " tries with a failure, " + std::to_string(beyond) + " without, of " + std::to_string(tries));
+    const bool lastWhole = !lastText.empty() && lastText.back() == '\n' && lastText.compare(0, who.size(), who) == 0
+        && lastText.find("shut down") != std::string::npos;
+    if (lastWrites.calls < 0) {
+      check(lastWhole, how + "when it is the last allocation, the one for the line with its end, the line is still written", one_line(lastText));
+    } else {
+      check(lastWhole && lastWrites.calls == 2 && lastWrites.bytes == std::to_string(lastText.size() - 1) + " + 1",
+          how + "when it is the last allocation, the one for the line with its end, the line is still written: the text and "
+          "the end of the line one after the other", one_line(lastText) + " / " + lastWrites.text());
+    }
   }
 }
 
@@ -3380,12 +3507,13 @@ void test_dispatch(const std::vector<Mesh>& meshes)
   // error that names the process and has every part of 'parts'; its text
   // has to be on stderr. The next solve, with good switches, has to work:
   // without finalize() where the switches themselves were refused.
+  bool unwatched = false;  // said once that the write calls cannot be counted
   const auto expect_error = [&](const std::vector<std::string>& switches, const std::string& parts, const std::string& what,
       const bool finalizeFirst) {
     const std::string name = "[switches: " + what + "; here: " + join(switches) + "] ";
     set_switches(switches);
     Outcome failed;
-    int writes = 0;
+    Writes writes;
     const Text text = captured_writes([&] { failed = call_fsils_solve(p, gmres3); }, writes);
     check_throws([&] {
       if (!failed.error.empty()) {
@@ -3395,9 +3523,12 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     if (reads) {
       check(!failed.error.empty() && text.err == failed.error + "\n" && text.out.empty(),
           name + "the text of the error, and nothing else, is written to stderr of this process", one_line(text.err + text.out));
-      if (writes >= 0) {
-        check(writes == 1, name + "the line of the error reaches stderr with one write call", std::to_string(writes)
-            + " write calls for " + std::to_string(text.err.size()) + " bytes");
+      if (writes.calls >= 0) {
+        check(writes.calls == 1, name + "the line of the error reaches stderr with one write call", writes.text());
+      } else if (!unwatched) {
+        unwatched = true;
+        not_run("[switches] the line of an error of fsils_solve reaches stderr with one write call",
+            "stderr of this process cannot be sent to a datagram socket");
       }
     }
     if (finalizeFirst) {
@@ -3926,6 +4057,35 @@ void run_solver_tests()
 }
 
 };
+
+//------------
+// Allocation
+//------------
+// The allocation function of C++ for the whole test program, so that a test
+// can make it fail (FailingNew). Without such a test it is malloc, as the
+// one of the C++ library is.
+//
+void* operator new(std::size_t size)
+{
+  if (fsils_dev_test::new_has_to_fail()) {
+    throw std::bad_alloc();
+  }
+  void* p = std::malloc(size > 0 ? size : 1);
+  if (p == nullptr) {
+    throw std::bad_alloc();
+  }
+  return p;
+}
+
+void operator delete(void* p) noexcept
+{
+  std::free(p);
+}
+
+void operator delete(void* p, std::size_t) noexcept
+{
+  std::free(p);
+}
 
 //-----------
 // MPI calls
