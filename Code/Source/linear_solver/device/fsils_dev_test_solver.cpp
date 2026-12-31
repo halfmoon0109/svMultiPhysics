@@ -51,7 +51,10 @@
 #include <string>
 #include <vector>
 
-// dup, dup2, close: stdout and stderr of a process are read back
+// dup, dup2, close: stdout and stderr of a process are read back;
+// socketpair, recv, fcntl: the write calls on stderr are counted
+#include <fcntl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 namespace fsils_dev_test {
@@ -2542,6 +2545,110 @@ struct Text
   std::string out, err;
 };
 
+//------------
+// WriteWatch
+//------------
+// Sends what this process writes to stderr into a datagram socket until
+// stop(): every write call is a message of its own there, so that stop()
+// can say how many calls brought the text. A line that reaches stderr in
+// several calls can be mixed with the lines of other processes.
+//
+class WriteWatch
+{
+  public:
+    WriteWatch()
+    {
+      std::fflush(stderr);
+      int pair[2];
+      if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) != 0) {
+        return;
+      }
+      // A write that finds the socket full fails instead of waiting for a
+      // reader that does not come before stop().
+      fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
+      saved_ = dup(2);
+      if (saved_ < 0 || dup2(pair[1], 2) < 0) {
+        if (saved_ >= 0) {
+          close(saved_);
+          saved_ = -1;
+        }
+        close(pair[0]);
+        close(pair[1]);
+        return;
+      }
+      close(pair[1]);
+      read_ = pair[0];
+    }
+
+    ~WriteWatch()
+    {
+      std::string text;
+      stop(text);
+    }
+
+    WriteWatch(const WriteWatch&) = delete;
+    WriteWatch& operator=(const WriteWatch&) = delete;
+
+    bool watching() const
+    {
+      return read_ >= 0;
+    }
+
+    // Ends the watch; returns the number of write calls and their text.
+    int stop(std::string& text)
+    {
+      if (read_ < 0) {
+        return -1;
+      }
+      std::fflush(stderr);
+      dup2(saved_, 2);
+      close(saved_);
+      saved_ = -1;
+      int writes = 0;
+      std::vector<char> part(1 << 16);
+      for (;;) {
+        const ssize_t n = recv(read_, part.data(), part.size(), MSG_DONTWAIT);
+        if (n < 0) {
+          break;
+        }
+        text.append(part.data(), static_cast<size_t>(n));
+        writes++;
+      }
+      close(read_);
+      read_ = -1;
+      return writes;
+    }
+
+  private:
+    int saved_ = -1;
+    int read_ = -1;
+};
+
+// What fn() writes to stdout and stderr of this process, and in 'writes'
+// the number of write calls that brought the text of stderr (-1 if stderr
+// cannot be watched that way; its text is then read back from a file).
+template <class F>
+Text captured_writes(const F& fn, int& writes)
+{
+  Text text;
+  Capture out(stdout);
+  {
+    WriteWatch watch;
+    if (watch.watching()) {
+      fn();
+      writes = watch.stop(text.err);
+      text.out = out.stop();
+      return text;
+    }
+  }
+  writes = -1;
+  Capture err(stderr);
+  fn();
+  text.err = err.stop();
+  text.out = out.stop();
+  return text;
+}
+
 // What fn() writes to stdout and stderr of this process.
 template <class F>
 Text captured(const F& fn)
@@ -2620,7 +2727,8 @@ void test_release_failure(const std::vector<Mesh>& meshes)
   }
   check(error.empty(), where + "the back end shuts down while a Solver still has a copy on it", error);
 
-  const Text text = captured([&] { solver.reset(); });
+  int writes = 0;
+  const Text text = captured_writes([&] { solver.reset(); }, writes);
   const std::string who = "[fsils_dev] rank " + std::to_string(rank) + " of " + std::to_string(size) + " on ";
   const std::string from = ": [fsils_dev " + args.backend + "] ";
   const std::string tail = "(while a device copy of an FSILS matrix was destroyed)";
@@ -2629,6 +2737,15 @@ void test_release_failure(const std::vector<Mesh>& meshes)
       && text.err.find(from) != std::string::npos && text.err.find("shut down") != std::string::npos && text.out.empty(),
       where + "a Solver that is destroyed after its back end was shut down writes one line to stderr: the process, the error "
       "of the back end, and that a device copy was being destroyed", one_line(text.err) + " / stdout: " + one_line(text.out));
+  if (writes < 0) {
+    not_run(where + "the line reaches stderr with one write call", "stderr of this process cannot be sent to a datagram socket");
+  } else {
+    // The line is longer than the 128 bytes in which glibc 2.39 hands a
+    // formatted line to an unbuffered stream.
+    check(writes == 1 && text.err.size() > 128, where + "the line, of more than 128 bytes, reaches stderr with one write call: "
+        "the lines of several processes cannot be mixed", std::to_string(writes) + " write calls for " + std::to_string(text.err.size())
+        + " bytes");
+  }
 }
 
 //----------
@@ -3259,7 +3376,8 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     const std::string name = "[switches: " + what + "; here: " + join(switches) + "] ";
     set_switches(switches);
     Outcome failed;
-    const Text text = captured([&] { failed = call_fsils_solve(p, gmres3); });
+    int writes = 0;
+    const Text text = captured_writes([&] { failed = call_fsils_solve(p, gmres3); }, writes);
     check_throws([&] {
       if (!failed.error.empty()) {
         throw std::runtime_error(failed.error);
@@ -3268,6 +3386,10 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     if (reads) {
       check(!failed.error.empty() && text.err == failed.error + "\n" && text.out.empty(),
           name + "the text of the error, and nothing else, is written to stderr of this process", one_line(text.err + text.out));
+      if (writes >= 0) {
+        check(writes == 1, name + "the line of the error reaches stderr with one write call", std::to_string(writes)
+            + " write calls for " + std::to_string(text.err.size()) + " bytes");
+      }
     }
     if (finalizeFirst) {
       fsils_dev::finalize();

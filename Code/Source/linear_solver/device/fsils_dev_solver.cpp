@@ -48,6 +48,20 @@ const int halo_tag = 1;
 // Who is talking: defined with the dispatch, at the end of this file.
 std::string process_name();
 
+//------------
+// say_stderr
+//------------
+// Writes one line to stderr with one call. stderr is not buffered, and a C
+// library may hand a formatted line to the system in pieces (glibc 2.39
+// does, 128 bytes at a time): the pieces of processes that speak at the
+// same moment would be mixed in the stderr they share.
+//
+void say_stderr(const std::string& line)
+{
+  std::fputs((line + "\n").c_str(), stderr);
+  std::fflush(stderr);
+}
+
 //-------
 // Timed
 //-------
@@ -265,9 +279,7 @@ System::~System()
   } catch (const std::exception& e) {
     // A destructor does not throw: the error is said, by the process it
     // happened on, and nothing else is done about it.
-    std::fprintf(stderr, "[fsils_dev] %s: %s (while a device copy of an FSILS matrix was destroyed)\n",
-        process_name().c_str(), e.what());
-    std::fflush(stderr);
+    say_stderr("[fsils_dev] " + process_name() + ": " + e.what() + " (while a device copy of an FSILS matrix was destroyed)");
   }
 }
 
@@ -1295,8 +1307,7 @@ void guarded(const std::function<void()>& fn)
     throw;
   } catch (const std::exception& e) {
     const std::string text = "[fsils_dev] " + process_name() + ": " + e.what();
-    std::fprintf(stderr, "%s\n", text.c_str());
-    std::fflush(stderr);
+    say_stderr(text);
     throw std::runtime_error(text);
   }
 }

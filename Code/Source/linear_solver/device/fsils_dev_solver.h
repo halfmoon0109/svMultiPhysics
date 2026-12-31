@@ -80,7 +80,8 @@ namespace fsils_dev {
 // in a build without CUDA, no usable device) and any error of the device
 // are exceptions. Their text is written to stderr with the rank of the
 // process before they leave this function, because the solver prints an
-// exception on process 0 only.
+// exception on process 0 only. It is written as one line with one call, so
+// that the lines of processes that fail together are not mixed.
 bool solve(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_lsType& ls, const int dof,
     const Array<double>& Val, Array<double>& R);
 
