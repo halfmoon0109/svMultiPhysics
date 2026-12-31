@@ -28,6 +28,20 @@
 // "[fsils_dev <back end>] <operation>: ", the back end and the operation of
 // this interface that failed. A back end that cannot be made says instead,
 // after "[fsils_dev cuda] ", what is missing.
+//
+// The three calls that send something for a matrix (matrix_set_values,
+// matrix_set_halo, matrix_set_faces) look at what they are given first: a
+// call that is refused for its arguments changes nothing, and what the
+// matrix held before stays in use. A call that fails later, while it
+// reserves memory or sends (memory ran out, the device reported an error),
+// leaves the matrix without what was to be replaced: without values, halo
+// lists or faces, until they are sent again.
+//
+// Threads: nothing here is made for more than one. A back end is used by
+// one thread at a time, and so are all host back ends of a process together
+// (they hand out their handles from one counter); the CUDA back end is used
+// by the thread that made it, because the CUDA runtime selects the device
+// per thread.
 
 #ifndef FSILS_DEV_H
 #define FSILS_DEV_H
@@ -128,8 +142,9 @@ class Backend
     virtual void matrix_set_halo(Matrix* A, int nPack, const int* packNode, int nHalo, const int* haloNode,
         const int* haloOff, const int* haloPos) = 0;
 
-    // Values, dof*dof*nnz of them; sent before every solve. If the call
-    // fails the matrix has no values, also when it had some before.
+    // Values, dof*dof*nnz of them; sent before every solve. If they cannot
+    // be sent the matrix has no values, also when it had some before; a
+    // null Val for a matrix with blocks is refused and changes nothing.
     virtual void matrix_set_values(Matrix* A, const double* Val) = 0;
 
     // Coupled faces of add_bc_mul, flattened; sent before every solve
@@ -218,7 +233,9 @@ class Backend
     virtual void sub_rev(const Matrix* A, const double* r, double* u) = 0;
 
     // w = w + sum_j coef_host[j] U_j for the 'count' vectors that start at
-    // U. Same result, bit for bit, as 'count' calls of axpy with j ascending.
+    // U. Same result, bit for bit, as 'count' calls of axpy with j ascending
+    // (in a build that does not fuse a multiplication and an addition into
+    // one instruction; see fsils_dev_host.cpp).
     virtual void maxpy(const Matrix* A, const double* U, int count, const double* coef_host, double* w) = 0;
 };
 

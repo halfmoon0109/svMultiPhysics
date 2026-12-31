@@ -186,9 +186,9 @@ bool compare(Pass& pass, const std::string& where, const std::string& what, cons
 // refused
 //---------
 // Records the check that fn() ends with an error as fsils_dev.h describes
-// it: a std::runtime_error whose text starts with "[fsils_dev", names the
-// back end (inside the bracket, as every message of the product does) and
-// the operation, and contains 'part' (what was wrong; may be empty).
+// it: a std::runtime_error whose text starts with
+// "[fsils_dev <back end>] <operation>: " and contains 'part' (what was
+// wrong; may be empty).
 //
 bool refused(const std::string& backend, const std::string& operation, const std::string& part, const std::string& name,
     const std::function<void()>& fn)
@@ -211,6 +211,10 @@ bool refused(const std::string& backend, const std::string& operation, const std
   }
   if (text.find(operation, head.size()) == std::string::npos) {
     return check(false, name, "the error does not name the operation '" + operation + "': " + text);
+  }
+  const std::string start = head + " " + operation + ": ";
+  if (text.compare(0, start.size(), start) != 0) {
+    return check(false, name, "the error does not start with '" + start + "': " + text);
   }
   if (!part.empty() && text.find(part) == std::string::npos) {
     return check(false, name, "the error does not say '" + part + "': " + text);
@@ -2880,8 +2884,27 @@ void test_matrices(Pass& pass)
     meter.advanced(0, 1, 0, "matrix_set_values, " + where + ": one copy to the device");
     now = be->memory_use();
     check(now.matrices - before.matrices == bytes, "matrix_set_values, " + where + ": takes no further device memory");
-    refused(pass, "matrix_set_values", "null", "matrix_set_values, dof " + num(dof)
-        + ": null values for a matrix with blocks are refused", [&]() { be->matrix_set_values(A, nullptr); });
+    {
+      // A request that is refused changes nothing: the matrix multiplies
+      // with the values it had.
+      const size_t len = be->vec_len(A);
+      double* v = be->vec_create(A, 2);
+      std::vector<double> x(len), before_refusal(len, 0.0), after_refusal(len, 0.0);
+      for (size_t i = 0; i < len; i++) {
+        x[i] = 1.0 + 0.25 * static_cast<double>(i);
+      }
+      be->vec_upload(A, v, x.data());
+      be->spmv(A, v, v + len);
+      be->vec_download(A, before_refusal.data(), v + len);
+      refused(pass, "matrix_set_values", "null", "matrix_set_values, dof " + num(dof)
+          + ": null values for a matrix with blocks are refused", [&]() { be->matrix_set_values(A, nullptr); });
+      accepted("spmv, " + where + ": the matrix still has values after null values were refused",
+          [&]() { be->spmv(A, v, v + len); });
+      be->vec_download(A, after_refusal.data(), v + len);
+      check(before_refusal[0] != 0.0 && std::memcmp(before_refusal.data(), after_refusal.data(), len * sizeof(double)) == 0,
+          "spmv, " + where + ": and gives the product with the values the matrix had before the refusal");
+      be->vec_destroy(v);
+    }
     accepted("matrix_destroy, " + where + ": a null matrix is accepted and nothing happens",
         [&]() { be->matrix_destroy(nullptr); });
     now = be->memory_use();
@@ -3766,6 +3789,14 @@ void test_halo(Pass& pass)
         }
         compare(pass, "halo_pack" + d + ", 4 buffer positions for 3 nodes",
             "the lists that were sent last are the ones in use", ref, buf);
+        // A call that is refused changes nothing: the lists sent before it
+        // are still the ones in use.
+        refused(pass, "matrix_set_halo", "", "matrix_set_halo" + d + ": lists that are not valid are refused when the matrix has lists",
+            [&]() { send_halo(be, A, invalid_halos().back()); });
+        std::fill(buf.begin(), buf.end(), 77.0);
+        be->halo_pack(A, v.vec(1), buf.data());
+        compare(pass, "halo_pack" + d + ", 4 buffer positions for 3 nodes, after refused lists",
+            "the lists that were sent before the refusal are still in use", ref, buf);
         refused(pass, "halo_pack", "null", "halo_pack" + d + ": a null buffer is refused when there are positions to pack",
             [&]() { be->halo_pack(A, v.vec(1), nullptr); });
         refused(pass, "halo_unpack_add", "null", "halo_unpack_add" + d
@@ -4140,6 +4171,14 @@ void test_faces(Pass& pass)
         ref[1] = 0.0 + 0.5 * x[nd * 9] + 0.5 * x[nd * 9 + 1];
         compare(pass, "bc_gather" + d + ", 2 faces, node 4 twice in the gather list of face 0",
             "a repeated node is added twice", ref, S, 2);
+        // A call that is refused changes nothing: the faces sent before it
+        // are still the ones in use.
+        refused(pass, "matrix_set_faces", "", "matrix_set_faces" + d + ": faces that are not valid are refused when the matrix has faces",
+            [&]() { send_faces(be, A, invalid_faces(dof).back()); });
+        double again[2] = {77.0, 77.0};
+        be->bc_gather(A, v.vec(1), again);
+        compare(pass, "bc_gather" + d + ", 2 faces, after refused faces",
+            "the faces that were sent before the refusal are still in use", ref, again, 2);
         refused(pass, "bc_gather", "null", "bc_gather" + d + ": a null array for the sums is refused when there are faces",
             [&]() { be->bc_gather(A, v.vec(1), nullptr); });
         refused(pass, "bc_scatter", "null", "bc_scatter" + d
@@ -4659,22 +4698,58 @@ void test_two_backends(Pass& pass)
   Matrix* A2 = second->matrix_create(3, ok.nNo, ok.mynNo, ok.nnz, ok.rowPtr.data(), ok.colPtr.data());
   double* v2 = second->vec_create(A2, 2);
   check(v1 != v2, "vec_create" + tag + ": two back ends that are alive do not hand out the same handle");
+  const size_t len = first->vec_len(A1);
+  std::vector<double> values(len), back(len, 0.0), kept(len, 0.0);
+  for (size_t i = 0; i < len; i++) {
+    values[i] = 1.5 + 0.125 * static_cast<double>(i);
+  }
+  first->vec_upload(A1, v1, values.data());
   refused(pass, "vec_zero", "is not a device vector of this back end", "vec_zero: the vector of another back end is refused",
       [&]() { second->vec_zero(A2, v1); });
   refused(pass, "vec_zero", "is not a device vector of this back end",
       "vec_zero: the vector of a back end that was made later is refused", [&]() { first->vec_zero(A1, v2); });
   refused(pass, "vec_destroy", "", "vec_destroy: the vectors of another back end are refused", [&]() { second->vec_destroy(v1); });
-  const size_t len = first->vec_len(A1);
-  std::vector<double> values(len, 1.5), back(len, 0.0);
+  accepted("vec_download" + tag + ": a back end still reads its vector after another one refused it",
+      [&]() { first->vec_download(A1, kept.data(), v1); });
+  check(kept == values, "vec_download" + tag + ": a vector that another back end refused holds what was sent to it before");
   accepted("vec_upload, vec_download" + tag + ": a back end still works with its vectors after another one refused them", [&]() {
     first->vec_upload(A1, v1 + len, values.data());
     first->vec_download(A1, back.data(), v1 + len);
   });
-  check(back == values, "vec_download" + tag + ": a vector that another back end refused holds what was sent to it");
+  check(back == values, "vec_download" + tag + ": and the vector after it takes and gives values");
   accepted("shutdown" + tag + ": the two back ends shut down one after the other", [&]() {
     first->shutdown();
     second->shutdown();
   });
+}
+
+//-----------------------
+// test_backends_in_turn
+//-----------------------
+// Host back ends one after the other, none alive in between, as finalize()
+// and a later solve make them: what the first handed out is nothing to the
+// one made after it. To be called where no host back end is alive. (Not for
+// the CUDA back end: its handles are addresses, and a device may give an
+// address that was freed to the next back end.)
+//
+void test_backends_in_turn()
+{
+  const StructureCase ok;
+  Pass pass;
+  pass.tag = "FSILS order";
+  double* gone = nullptr;
+  {
+    std::unique_ptr<Backend> first(make_backend(pass));
+    Matrix* A = first->matrix_create(3, ok.nNo, ok.mynNo, ok.nnz, ok.rowPtr.data(), ok.colPtr.data());
+    gone = first->vec_create(A, 2);
+  }
+  std::unique_ptr<Backend> second(make_backend(pass));
+  Matrix* A = second->matrix_create(3, ok.nNo, ok.mynNo, ok.nnz, ok.rowPtr.data(), ok.colPtr.data());
+  double* v = second->vec_create(A, 2);
+  check(v != gone, "vec_create: a host back end made after another was destroyed does not hand out its handles again");
+  refused("host", "vec_zero", "is not a device vector of this back end",
+      "vec_zero: the vector of a host back end that was destroyed is refused by the next", [&]() { second->vec_zero(A, gone); });
+  accepted("shutdown: the host back end that was made after another", [&]() { second->shutdown(); });
 }
 
 //==============================
@@ -5046,6 +5121,7 @@ void run_backend_tests()
     }
     same_when_reversed(passes[0], passes[1]);
     same_when_reversed(passes[2], passes[3]);
+    test_backends_in_turn();
   }
 
   std::printf("[rank %d] part 1: %zu of %zu comparisons with the reference were exact to the last bit\n", rank, n_exact,

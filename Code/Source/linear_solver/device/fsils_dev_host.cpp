@@ -43,7 +43,9 @@ namespace {
 
 // Handles are handed out from here upward, in steps of whole pages, by one
 // counter for all host back ends of the process: no two of them hand out
-// the same handle, so a vector of one back end is unknown to another.
+// the same handle, so a vector of one back end is unknown to another, also
+// to one that is made after the first was destroyed. The counter is not
+// synchronised (see 'Threads' in fsils_dev.h).
 const std::uintptr_t FIRST_HANDLE = 0x0060000000000000ull;
 const std::uintptr_t HANDLE_PAGE = 4096;
 std::uintptr_t next_handle = FIRST_HANDLE;
