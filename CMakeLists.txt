@@ -137,7 +137,7 @@ if(SV_USE_CUDA)
   if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "")
     message(FATAL_ERROR "SV_USE_CUDA needs the compute capability of the GPUs the solver will run on: add "
       "-DCMAKE_CUDA_ARCHITECTURES=<number> (90 for H100 and GH200, 80 for A100; with CMake 3.24 or later "
-      "'native' builds for the GPU of this machine) or set the environment variable CUDAARCHS.")
+      "'native' builds for the GPUs of the machine that builds, if it has any) or set the environment variable CUDAARCHS.")
   endif()
   foreach(var CMAKE_CUDA_COMPILER CMAKE_CUDA_HOST_COMPILER CMAKE_CUDA_ARCHITECTURES CMAKE_CUDA_FLAGS)
     if(DEFINED ${var} AND NOT "${${var}}" STREQUAL "")

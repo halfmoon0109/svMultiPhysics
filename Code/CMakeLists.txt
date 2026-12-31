@@ -46,10 +46,23 @@ if(SV_USE_CUDA)
   if((NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "") AND "$ENV{CUDAARCHS}" STREQUAL "")
     message(FATAL_ERROR "SV_USE_CUDA needs the compute capability of the GPUs the solver will run on: add "
       "-DCMAKE_CUDA_ARCHITECTURES=<number> (90 for H100 and GH200, 80 for A100; with CMake 3.24 or later "
-      "'native' builds for the GPU of this machine) or set the environment variable CUDAARCHS.")
+      "'native' builds for the GPUs of the machine that builds, if it has any) or set the environment variable CUDAARCHS.")
   endif()
   enable_language(CUDA)
-  message(STATUS "FSILS device solver: CUDA back end for the compute capabilities ${CMAKE_CUDA_ARCHITECTURES}")
+  # 'native' stands for the GPUs CMake finds on this machine. Where it finds
+  # none (a login node, the build of an image) the CUDA compiler would take
+  # its oldest capability after all, with no more than a warning in the
+  # middle of the build.
+  if("${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "native")
+    if(NOT "${CMAKE_CUDA_ARCHITECTURES_NATIVE}" MATCHES "^[0-9]+")
+      message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES is 'native', but CMake found no GPU on this machine "
+        "(${CMAKE_CUDA_ARCHITECTURES_NATIVE}). Name the compute capability of the GPUs the solver will run on: "
+        "-DCMAKE_CUDA_ARCHITECTURES=<number> (90 for H100 and GH200, 80 for A100).")
+    endif()
+    message(STATUS "FSILS device solver: CUDA back end for the compute capabilities of this machine (${CMAKE_CUDA_ARCHITECTURES_NATIVE})")
+  else()
+    message(STATUS "FSILS device solver: CUDA back end for the compute capabilities ${CMAKE_CUDA_ARCHITECTURES}")
+  endif()
 endif()
 #-----------------------------------------------------------------------------
 
