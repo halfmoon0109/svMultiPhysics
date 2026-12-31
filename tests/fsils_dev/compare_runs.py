@@ -9,9 +9,22 @@ usage: compare_runs.py REF_EXE NEW_EXE OUTDIR [case ...]
   OUTDIR    where the runs are made (a copy of each case per run)
   case      directories below tests/cases; default: the four FSI pipe cases
 
-Environment: NPS (default "1 2 4"), the numbers of MPI processes;
-CONFIGS, a space-separated choice of the configurations below; CASES_DIR,
-another directory with the cases (default: tests/cases of this tree).
+Environment:
+  NPS         the numbers of MPI processes (default "1 2 4")
+  CONFIGS     a space-separated choice of the configurations below (default:
+              all but the two that need a GPU)
+  CASES_DIR   another directory with the cases (default: tests/cases of
+              this tree)
+  LAUNCHER    the command that starts N processes when the number, the
+              executable and the input file are put after it, for example
+              "srun -n" (default: mpirun --oversubscribe -np, with
+              --allow-run-as-root for root, and with -x for every switch
+              of the configuration)
+  DEVICE_ENV  space-separated NAME=VALUE pairs added to the environment of
+              every run with a device, for example "SV_FSILS_DEVICE_SYNC=1"
+  PAIRS       space-separated pairs A:B of configurations; a run of A is
+              also compared with the run of B (default
+              "cuda_mgs:host_mgs_grid cuda_cgs2:host_cgs2_grid")
 
 For every case and number of processes:
   ref               REF_EXE
@@ -21,6 +34,17 @@ For every case and number of processes:
   host_cgs2_serial, host_mgs_grid, host_cgs2_grid
                     the other orthogonalisation, the order of summation of
                     a GPU, and both
+  cuda_mgs, cuda_cgs2
+                    NEW_EXE, SV_FSILS_DEVICE=cuda (a build with
+                    -DSV_USE_CUDA=ON on a machine with a GPU); only when
+                    named in CONFIGS
+REF_EXE may be NEW_EXE itself: 'ref' is then the CPU solver of this tree.
+On a GPU node the comparison that says most is the one of the PAIRS: a GPU
+sums in the order of the host back end with SV_FSILS_DEVICE_REDUCE=grid, so
+that 'cuda_cgs2' is expected to give the bits of 'host_cgs2_grid', for
+example
+  CONFIGS="host_cgs2_grid cuda_cgs2" compare_runs.py EXE EXE OUTDIR
+
 Each run is compared with 'ref' at the same number of processes:
   - the last restart file, field by field (8 bytes each). Fields that hold a
     time are left out; they are found by value: the CPU time at bytes 40..47
@@ -29,6 +53,13 @@ Each run is compared with 'ref' at the same number of processes:
     linear iterations per equation.
 'IDENTICAL' means no field and no history row differs. For a run that
 'differs' the numbers that follow say by how much.
+
+On a machine with fewer cores than processes, or one that other programs
+use, set OMPI_MCA_mpi_yield_when_idle=1 for Open MPI (the launcher hands
+it on): processes that wait for a message then give up the processor
+instead of spinning. Two runs of the test program on 4 processes at the
+same time on 4 cores took 125 s without it and 3 s with it. The results
+do not depend on it.
 """
 import os
 import re
@@ -48,6 +79,10 @@ def dev(orth, reduce):
     return {'SV_FSILS_DEVICE': 'host', 'SV_FSILS_DEVICE_ORTH': orth, 'SV_FSILS_DEVICE_REDUCE': reduce}
 
 
+def cuda(orth):
+    return {'SV_FSILS_DEVICE': 'cuda', 'SV_FSILS_DEVICE_ORTH': orth}
+
+
 CONFIGS = [
     ('ref', 'ref', {}),
     ('off', 'new', {}),
@@ -55,7 +90,10 @@ CONFIGS = [
     ('host_cgs2_serial', 'new', dev('cgs2', 'serial')),
     ('host_mgs_grid', 'new', dev('mgs', 'grid')),
     ('host_cgs2_grid', 'new', dev('cgs2', 'grid')),
+    ('cuda_mgs', 'new', cuda('mgs')),
+    ('cuda_cgs2', 'new', cuda('cgs2')),
 ]
+NEED_GPU = ('cuda_mgs', 'cuda_cgs2')
 
 
 def run(case, name, exe, env, nprocs, out):
@@ -68,13 +106,20 @@ def run(case, name, exe, env, nprocs, out):
         if f.endswith('.xml') or f.endswith('.dat') or f.endswith('.txt'):
             shutil.copy(os.path.join(src, f), d)
     e = {k: v for k, v in os.environ.items() if not k.startswith('SV_FSILS_')}
+    env = dict(env)
+    if env:
+        env.update(pair.split('=', 1) for pair in os.environ.get('DEVICE_ENV', '').split())
     e.update(env)
-    cmd = ['mpirun']
-    if os.geteuid() == 0:
-        cmd.append('--allow-run-as-root')
-    cmd += ['--oversubscribe', '-np', str(nprocs)]
-    for k in env:
-        cmd += ['-x', k]
+    if os.environ.get('LAUNCHER'):
+        cmd = os.environ['LAUNCHER'].split() + [str(nprocs)]
+    else:
+        cmd = ['mpirun']
+        if os.geteuid() == 0:
+            cmd.append('--allow-run-as-root')
+        cmd += ['--oversubscribe']
+        for k in env:
+            cmd += ['-x', k]
+        cmd += ['-np', str(nprocs)]
     cmd += [exe, 'solver.xml']
     with open(os.path.join(d, 'run.log'), 'w') as lo, open(os.path.join(d, 'run.err'), 'w') as le:
         try:
@@ -141,15 +186,24 @@ def main():
     out = os.path.abspath(sys.argv[3])
     cases = sys.argv[4:] or DEFAULT_CASES
     nps = [int(x) for x in os.environ.get('NPS', '1 2 4').split()]
-    chosen = os.environ.get('CONFIGS', '').split()
+    known = [name for name, _, _ in CONFIGS]
+    chosen = os.environ.get('CONFIGS', '').split() or [name for name in known if name not in NEED_GPU]
+    pairs = [pair.split(':', 1) for pair in
+             os.environ.get('PAIRS', 'cuda_mgs:host_mgs_grid cuda_cgs2:host_cgs2_grid').split()]
+    unknown = [name for name in chosen + [x for pair in pairs for x in pair] if name not in known]
+    if unknown or any(len(pair) != 2 for pair in pairs):
+        sys.exit('CONFIGS and PAIRS take the names %s (PAIRS as A:B); not understood: %s'
+                 % (' '.join(known), ' '.join(unknown) or os.environ.get('PAIRS')))
     os.makedirs(out, exist_ok=True)
     for case in cases:
         for nprocs in nps:
             ref = None
+            made = {}
             for name, which, env in CONFIGS:
-                if chosen and name != 'ref' and name not in chosen:
+                if name != 'ref' and name not in chosen:
                     continue
                 d, rc = run(case, name, exe[which], env, nprocs, out)
+                made[name] = d
                 log = open(os.path.join(d, 'run.log')).read()
                 summary = ''
                 for ln in log.splitlines():
@@ -166,6 +220,10 @@ def main():
                 err = open(os.path.join(d, 'run.err')).read().strip()
                 if err:
                     print('      stderr: ' + err[:400].replace('\n', ' | '), flush=True)
+            for a, b in pairs:
+                if a in made and b in made:
+                    print('%-24s np %d %-17s against %s:  %s'
+                          % (case, nprocs, a, b, compare(made[b], made[a], nprocs)), flush=True)
 
 
 main()

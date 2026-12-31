@@ -22,7 +22,11 @@ within --timeout seconds. The test runs with --verbose, which prints every
 check, so that a program that is alive keeps writing: on a machine that
 other programs use as well, a run on as many processes as there are cores
 can take fifty times what it takes alone, and the time a run takes says
-little about whether it still makes progress.
+little about whether it still makes progress. With Open MPI most of that
+goes away with OMPI_MCA_mpi_yield_when_idle=1 in the environment (the
+launcher hands it on): a process that waits for a message then gives up
+the processor instead of spinning. Two runs of part 2 on 4 processes at the
+same time on 4 cores took 125 s without it and 3 s with it.
 
 Each defect is a textual replacement in one file. A text that does not
 occur exactly once in its file is reported as 'MUTATION DID NOT APPLY': the
