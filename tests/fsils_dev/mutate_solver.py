@@ -392,22 +392,25 @@ M = [
   "MPI_Allreduce(local, all, 2 * nValues, MPI_INT, MPI_MIN, commu.comm);", "MPI_Allreduce(local, all, nValues, MPI_INT, MPI_MIN, commu.comm);"),
  ('agree: no error on the other processes when one could not read its switches', S, "  if (all[0] == 0) {", "  if (false) {"),
  ('agree: a process that could not read its switches does not tell the others', S,
-  "const int mine[nValues] = {problem.empty() ? 1 : 0,", "const int mine[nValues] = {1,"),
+  "const int mine[nValues] = {problem == nullptr ? 1 : 0,", "const int mine[nValues] = {1,"),
  ('agree: the process that could not read its switches blames another', S,
-  '  if (!problem.empty()) {\n    throw SaidError(said);\n  }\n  if (all[0] == 0) {\n'
+  '  if (problem != nullptr) {\n    if (said.empty()) {\n      throw std::runtime_error(problem);\n    }\n    throw SaidError(said);\n  }\n'
+  '  if (all[0] == 0) {\n'
   '    throw std::runtime_error("another process could not read its SV_FSILS_DEVICE switches (see its message)");\n  }\n',
   '  if (all[0] == 0) {\n    throw std::runtime_error("another process could not read its SV_FSILS_DEVICE switches (see its message)");\n  }\n'
-  '  if (!problem.empty()) {\n    throw SaidError(said);\n  }\n'),
+  '  if (problem != nullptr) {\n    if (said.empty()) {\n      throw std::runtime_error(problem);\n    }\n    throw SaidError(said);\n  }\n'),
  ('agree: a process that could not read its switches says so only after the others know', S,
-  '    say_stderr(said);\n  }\n  if (commu.nTasks > 1) {\n    MPI_Allreduce(local, all, 2 * nValues, MPI_INT, MPI_MIN, commu.comm);\n  }\n\n'
-  '  if (!problem.empty()) {\n    throw SaidError(said);\n',
-  '  }\n  if (commu.nTasks > 1) {\n    MPI_Allreduce(local, all, 2 * nValues, MPI_INT, MPI_MIN, commu.comm);\n  }\n\n'
-  '  if (!problem.empty()) {\n    say_stderr(said);\n    throw SaidError(said);\n'),
+  '      say_stderr(said);\n    } catch (...) {\n      said.clear();\n    }\n  }\n  if (commu.nTasks > 1) {\n'
+  '    MPI_Allreduce(local, all, 2 * nValues, MPI_INT, MPI_MIN, commu.comm);\n  }\n\n'
+  '  if (problem != nullptr) {\n    if (said.empty()) {\n      throw std::runtime_error(problem);\n    }\n    throw SaidError(said);\n',
+  '    } catch (...) {\n      said.clear();\n    }\n  }\n  if (commu.nTasks > 1) {\n'
+  '    MPI_Allreduce(local, all, 2 * nValues, MPI_INT, MPI_MIN, commu.comm);\n  }\n\n'
+  '  if (problem != nullptr) {\n    if (said.empty()) {\n      throw std::runtime_error(problem);\n    }\n    say_stderr(said);\n    throw SaidError(said);\n'),
  ('agree: the line of a process that could not read its switches is not written', S,
-  '    said = "[fsils_dev] " + process_name() + ": " + problem;\n    say_stderr(said);\n',
-  '    said = "[fsils_dev] " + process_name() + ": " + problem;\n'),
+  '      said = "[fsils_dev] " + process_name() + ": " + problem;\n      say_stderr(said);\n',
+  '      said = "[fsils_dev] " + process_name() + ": " + problem;\n'),
  ('agree: the line of a process that could not read its switches does not name the process', S,
-  '    said = "[fsils_dev] " + process_name() + ": " + problem;\n', '    said = "[fsils_dev] " + problem;\n'),
+  '      said = "[fsils_dev] " + process_name() + ": " + problem;\n', '      said = "[fsils_dev] " + problem;\n'),
  ('agree: the switches are not compared between the processes', S,
   "  if (commu.nTasks > 1) {\n    MPI_Allreduce(local, all,", "  if (false) {\n    MPI_Allreduce(local, all,"),
  ('agree: the largest value is taken for the smallest of the negatives without the sign', S,
@@ -417,8 +420,8 @@ M = [
 
  # --- the dispatch
  ('dispatch: switches that were refused are kept', S,
-  "    agree(config, problem, lhs.commu);\n    st.config = config;\n    st.configured = true;",
-  "    st.config = config;\n    st.configured = true;\n    agree(config, problem, lhs.commu);"),
+  "    agree(config, nullptr, lhs.commu);\n    st.config = config;\n    st.configured = true;",
+  "    st.config = config;\n    st.configured = true;\n    agree(config, nullptr, lhs.commu);"),
  ('dispatch: the switches are read again at every solve', S, "    st.config = config;\n    st.configured = true;\n", "    st.config = config;\n"),
  ('dispatch: a back end is started although the device is off', S,
   "  if (st.config.device == Config::off) {\n    return false;\n  }\n\n  // The back end is made", "  // The back end is made"),
@@ -464,7 +467,7 @@ M = [
  ('summary: the profile is printed without being asked for', S,
   "  if (profile.timed) {\n    const char* name[Profile::nClasses]", "  if (true) {\n    const char* name[Profile::nClasses]"),
  ('finalize: the switches are kept when no device was used', S,
-  "  if (!st.solver) {\n    st = State();\n    return;\n  }\n  guarded([&] {\n    summary(st);", "  if (!st.solver) {\n    return;\n  }\n  guarded([&] {\n    summary(st);"),
+  "  if (!st.solver) {\n    st = State();\n    return;\n  }\n  run_guarded([&] {\n    summary(st);", "  if (!st.solver) {\n    return;\n  }\n  run_guarded([&] {\n    summary(st);"),
  ('finalize: the switches and the counts are kept after a device was used', S, "    st = State();\n    solver->release();", "    solver->release();"),
  ('finalize: no summary', S, "    summary(st);\n", ""),
  ('guarded: the error loses the name of the process', S,
@@ -486,10 +489,10 @@ M = [
  ('process_name: the rank is one too large', S,
   'return "rank " + std::to_string(rank) + " of "', 'return "rank " + std::to_string(rank + 1) + " of "'),
  ('solve: what the device solver did is not reported to fsils_solve', S,
-  "  guarded([&] { solved = solve_inner(st, lhs, ls, dof, Val, R); });\n  return solved;",
-  "  guarded([&] { solved = solve_inner(st, lhs, ls, dof, Val, R); });\n  return false;"),
+  "  run_guarded([&] { solved = solve_inner(st, lhs, ls, dof, Val, R); });\n  return solved;",
+  "  run_guarded([&] { solved = solve_inner(st, lhs, ls, dof, Val, R); });\n  return false;"),
  ('invalidate: the device solver of FSILS keeps the copy', S,
-  "  if (!st.solver) {\n    return;\n  }\n  guarded([&] { st.solver->invalidate(lhs); });", "  if (!st.solver) {\n    return;\n  }"),
+  "  if (!st.solver) {\n    return;\n  }\n  run_guarded([&] { st.solver->invalidate(lhs); });", "  if (!st.solver) {\n    return;\n  }"),
  ('solve.cpp: the CPU solver runs after the device solver', 'solve.cpp', "  if (!on_device) switch (ls.LS_type) {", "  switch (ls.LS_type) {"),
  ('solve.cpp: the device solver is never asked', 'solve.cpp',
   "  const bool on_device = fsils_dev::solve(lhs, ls, dof, Val, R);", "  const bool on_device = false;"),
@@ -497,8 +500,24 @@ M = [
   "  // The device solver keeps a copy of the structure of an lhs.\n  fsils_dev::invalidate(lhs);\n", ""),
  ('lhs.cpp: fsils_lhs_create keeps the device copy', 'lhs.cpp',
   "  // A device copy of what this lhs held before is stale from here on.\n  fsils_dev::invalidate(lhs);\n", ""),
+
+ # --- added later; at the end, so that the numbers of the defects above stay what they were
  ('~System: memory that runs out inside the release itself is not said', S,
   "    try {\n      release();\n    } catch (const std::exception& e) {", "    try {\n      release();\n    } catch (const std::runtime_error& e) {"),
+ ('agree: without the memory for its line, a process that could not read its switches leaves before the comparison', S,
+  '    try {\n      said = "[fsils_dev] " + process_name() + ": " + problem;\n      say_stderr(said);\n    } catch (...) {\n'
+  '      said.clear();\n    }\n',
+  '    said = "[fsils_dev] " + process_name() + ": " + problem;\n    say_stderr(said);\n'),
+ ('agree: without the memory for its line, a process that could not read its switches never says what is wrong', S,
+  '    if (said.empty()) {\n      throw std::runtime_error(problem);\n    }\n    throw SaidError(said);\n',
+  '    if (said.empty()) {\n      throw SaidError(problem);\n    }\n    throw SaidError(said);\n'),
+ ('solve: memory is asked for before the switches are compared (a std::function for the call)', S,
+  "  run_guarded([&] { solved = solve_inner(st, lhs, ls, dof, Val, R); });\n  return solved;",
+  "  guarded([&] { solved = solve_inner(st, lhs, ls, dof, Val, R); });\n  return solved;"),
+ ('dispatch: a process that cannot read its switches asks for memory before the comparison (a copy of the reason)', S,
+  "    } catch (const std::exception& e) {\n      agree(Config(), e.what(), lhs.commu);\n    }\n",
+  "    } catch (const std::exception& e) {\n      const std::string problem = std::string(\"\") + e.what();\n"
+  "      agree(Config(), problem.c_str(), lhs.commu);\n    }\n"),
 ]
 
 

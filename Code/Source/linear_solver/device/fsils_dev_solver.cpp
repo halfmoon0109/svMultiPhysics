@@ -1121,19 +1121,24 @@ Config read_config()
 // the processes would make different MPI calls. They come from the
 // environment, which a launcher may not hand to every node, so the first
 // solve compares them. Every process ends here with an error, or none does:
-// 'problem' is why this process could not read its own switches, or "".
+// 'problem' is why this process could not read its own switches, or null.
 //
 // A process with such a problem writes its line before the others can know
 // of it. They end with an error as soon as they do, and whatever launched
 // the processes may then stop this one before it has written the one line
 // that says what is wrong.
 //
-void agree(const Config& config, const std::string& problem, const FSILS_commuType& commu)
+// Nothing leaves this function before the comparison: the others wait in
+// it for every process. A process without the memory to put its line
+// together goes on to the comparison all the same; its error is then said
+// afterwards, by guarded().
+//
+void agree(const Config& config, const char* const problem, const FSILS_commuType& commu)
 {
   enum { nValues = 6 };
   const char* names[nValues] = {"", "SV_FSILS_DEVICE", "SV_FSILS_DEVICE_ORTH", "SV_FSILS_DEVICE_REDUCE",
       "SV_FSILS_DEVICE_SYNC", "SV_FSILS_DEVICE_PROFILE"};
-  const int mine[nValues] = {problem.empty() ? 1 : 0, static_cast<int>(config.device),
+  const int mine[nValues] = {problem == nullptr ? 1 : 0, static_cast<int>(config.device),
       config.orth == Orthogonalisation::mgs ? 1 : 0, config.grid ? 1 : 0, config.sync ? 1 : 0, config.profile ? 1 : 0};
 
   // The smallest and, as the smallest of the negatives, the largest value
@@ -1147,15 +1152,22 @@ void agree(const Config& config, const std::string& problem, const FSILS_commuTy
   }
 
   std::string said;
-  if (!problem.empty()) {
-    said = "[fsils_dev] " + process_name() + ": " + problem;
-    say_stderr(said);
+  if (problem != nullptr) {
+    try {
+      said = "[fsils_dev] " + process_name() + ": " + problem;
+      say_stderr(said);
+    } catch (...) {
+      said.clear();
+    }
   }
   if (commu.nTasks > 1) {
     MPI_Allreduce(local, all, 2 * nValues, MPI_INT, MPI_MIN, commu.comm);
   }
 
-  if (!problem.empty()) {
+  if (problem != nullptr) {
+    if (said.empty()) {
+      throw std::runtime_error(problem);
+    }
     throw SaidError(said);
   }
   if (all[0] == 0) {
@@ -1235,14 +1247,16 @@ void on_cpu(State& st, const std::string& reason)
 bool solve_inner(State& st, FSILS_lhsType& lhs, FSILS_lsType& ls, const int dof, const Array<double>& Val, Array<double>& R)
 {
   if (!st.configured) {
+    // A process that cannot read its switches takes part in the comparison
+    // like every other: agree() does not return when it is given a problem,
+    // and no memory is asked for between the reading and the comparison.
     Config config;
-    std::string problem;
     try {
       config = read_config();
     } catch (const std::exception& e) {
-      problem = e.what();
+      agree(Config(), e.what(), lhs.commu);
     }
-    agree(config, problem, lhs.commu);
+    agree(config, nullptr, lhs.commu);
     st.config = config;
     st.configured = true;
   }
@@ -1327,13 +1341,15 @@ void summary(State& st)
   std::fflush(stdout);
 }
 
-};
-
-//---------
-// guarded
-//---------
+//-------------
+// run_guarded
+//-------------
+// What guarded() does. A template, not a std::function: making one may ask
+// for memory, and between the entry of the first solve and the comparison
+// of the switches nothing may fail for want of it (see agree()).
 //
-void guarded(const std::function<void()>& fn)
+template <class F>
+void run_guarded(const F& fn)
 {
   try {
     fn();
@@ -1348,6 +1364,17 @@ void guarded(const std::function<void()>& fn)
   }
 }
 
+};
+
+//---------
+// guarded
+//---------
+//
+void guarded(const std::function<void()>& fn)
+{
+  run_guarded(fn);
+}
+
 //-------
 // solve
 //-------
@@ -1359,7 +1386,7 @@ bool solve(FSILS_lhsType& lhs, FSILS_lsType& ls, const int dof, const Array<doub
     return false;
   }
   bool solved = false;
-  guarded([&] { solved = solve_inner(st, lhs, ls, dof, Val, R); });
+  run_guarded([&] { solved = solve_inner(st, lhs, ls, dof, Val, R); });
   return solved;
 }
 
@@ -1373,7 +1400,7 @@ void invalidate(const FSILS_lhsType& lhs)
   if (!st.solver) {
     return;
   }
-  guarded([&] { st.solver->invalidate(lhs); });
+  run_guarded([&] { st.solver->invalidate(lhs); });
 }
 
 //----------
@@ -1389,7 +1416,7 @@ void finalize()
     st = State();
     return;
   }
-  guarded([&] {
+  run_guarded([&] {
     summary(st);
     // Whatever fails below, this device solver is over. (The back end is
     // declared first: it must be destroyed after the solver that uses it.)

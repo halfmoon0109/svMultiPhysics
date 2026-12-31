@@ -3718,6 +3718,91 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     not_run("[switches] switches that differ between the processes", "there is one process");
   }
 
+  // Memory that runs out on a process that cannot read its switches: one
+  // allocation of C++ fails during the call of the device solver, or that
+  // one and all after it, for every allocation the call makes. Whatever
+  // fails, the process compares its switches with those of the others
+  // exactly once: they wait in that comparison for every process, and one
+  // that left before it would leave them there. Here every process has
+  // the switch that cannot be read and the same allocation fails on each.
+  // fsils_dev::solve is called as fsils_solve calls it, so that the
+  // allocations that fail are those of the device solver and no others.
+  {
+    const std::vector<std::string> bad = {"SV_FSILS_DEVICE=gpu"};
+    const std::string reason = "SV_FSILS_DEVICE=gpu is not understood: use off, host or cuda";
+    const int dof = 3, tries = 48;
+    FSILS_lsType ls;
+    fsils_ls_create(ls, LinearSolverType::LS_TYPE_GMRES, 1.0e-8, 1.0e-14, 50, 10);
+    const Array<double> Val = matrix_values(p, dof, Family::general, 47);
+    Array<double> R = global_vector(p, dof, 87);
+    fsils_dev::finalize();
+    set_switches(bad);
+    for (int mode = 0; mode < 2; mode++) {
+      const bool on = (mode == 1);
+      const std::string how = "[switches: a device that does not exist, and " + std::string(on ? "an allocation and all after it fail"
+          : "one allocation fails") + " during the call; here: " + join(bad) + "] ";
+      std::string wrong;
+      int failing = 0, beyond = 0;
+      for (int k = 0; k < tries; k++) {
+        int comparisons = 0, failures = 0;
+        enum { returned, runtime_error, other_exception } ended = returned;
+        char said[600] = "";
+        at_mpi_call = [&](const MpiCall& call) {
+          if (std::strcmp(call.name, "MPI_Allreduce") == 0 && call.count == 12 && call.type == MPI_INT && call.op == MPI_MIN) {
+            comparisons++;
+          }
+        };
+        Writes w;
+        doing(how + "allocation " + std::to_string(k) + " of the call fails");
+        const Text t = captured_writes([&] {
+          const FailingNew memory(k, on);
+          // No memory is asked for in these handlers: it may still be failing.
+          try {
+            fsils_dev::solve(p.lhs, ls, dof, Val, R);
+          } catch (const std::runtime_error& e) {
+            ended = runtime_error;
+            std::snprintf(said, sizeof(said), "%s", e.what());
+          } catch (const std::exception& e) {
+            ended = other_exception;
+            std::snprintf(said, sizeof(said), "%s", e.what());
+          }
+          failures = new_failures;
+        }, w);
+        doing("");
+        at_mpi_call = nullptr;
+        const std::string error = said;
+        bool good = ended != returned && comparisons == (size > 1 ? 1 : 0) && (!reads || t.out.empty());
+        if (failures == 0 || !on) {
+          // Beyond the last allocation, or with one that fails: the error
+          // names the process and its text is a line of stderr. With no
+          // failure it is the one line there and gives the reason.
+          good = good && ended == runtime_error && error.compare(0, who.size(), who) == 0
+              && (!reads || ("\n" + t.err).find("\n" + error + "\n") != std::string::npos);
+          if (failures == 0) {
+            good = good && (!reads || t.err == error + "\n") && error.find(reason) != std::string::npos;
+          }
+        }
+        (failures == 0 ? beyond : failing)++;
+        if (!good && wrong.empty()) {
+          wrong = "allocation " + std::to_string(k) + " (" + std::to_string(failures) + " failed): " + std::to_string(comparisons)
+              + " comparison(s) of the switches; " + (ended == returned ? "the call returned" : ended == runtime_error
+              ? "std::runtime_error: " + error : "another exception: " + error) + " / stderr: " + one_line(t.err) + " / stdout: " + one_line(t.out);
+        }
+      }
+      check(wrong.empty(), how + "the call ends with an error and this process has compared its switches with those of the others "
+          + (size > 1 ? "exactly once" : "(not at all, being alone)") + (on ? "" : "; the error names the process and is a line of stderr"),
+          wrong);
+      check(failing > 0 && beyond > 0, how + "the tries reach every allocation of the call, and go beyond the last",
+          std::to_string(failing) + " tries with a failure, " + std::to_string(beyond) + " without, of " + std::to_string(tries));
+    }
+    std::vector<Outcome> got;
+    const Text next = run(p, good, {quick3}, got);
+    const std::string name = "[switches: after the calls in which memory ran out] ";
+    compare(name + "the next solve, with " + join(good) + ", against the CPU solver", quickRef, got[0], exactMgs, quick3.c);
+    check_calls(calls_with_layer(quickRef, true, true, true), got[0].calls, name + "the next solve, with " + join(good) + ", makes the MPI "
+        "calls of a first solve on the device: nothing is left of the attempts that failed");
+  }
+
   // 9. Coupled faces the device does not take, through fsils_solve: the
   // CPU solver runs, process 0 says why once per reason, finalize counts.
   {
