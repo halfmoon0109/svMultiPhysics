@@ -46,13 +46,13 @@
 
 ## 4. 열린 문제
 
-장치 솔버 본체, 시험 프로그램, 결함 주입 스크립트, 독립 검토 세 번과 그 수정, 저장소 회귀 시험 전체의 비교는 끝났다(`docs/gpu-port-done.md`). 남은 것은 아래다.
+장치 솔버 본체, 시험 프로그램, 결함 주입 스크립트, 독립 검토 네 번과 그 수정, 저장소 회귀 시험 전체의 비교는 끝났다(`docs/gpu-port-done.md`). 남은 것은 아래다.
 
 ### 4.0 CPU에서 할 수 있는데 아직 하지 않은 것
 
 - 프로세스 5개 이상에서의 실제 솔버 실행. 시험 프로그램은 16개 프로세스까지 돌렸지만(4코어에 겹쳐서), 실제 솔버 비교(`compare_runs.py`)와 저장소 회귀 시험은 1~4개에서만 돌렸다.
 - 메시 재생성(`Remesher`)과 장치 경로를 함께 돌린 적이 없다. 저장소의 시험 케이스 입력 119개 가운데 `Remesher`를 쓰는 것이 없다 (실측). lhs를 다시 만들 때 장치 복사본을 버리는 경로(`fsils_lhs_free`, `fsils_lhs_create`)는 시험 프로그램 2부가 실행하지만 재생성 흐름 전체는 아니다. 실제 케이스가 재생성을 쓰면 먼저 `SV_FSILS_DEVICE=host`로 돌려 CPU 결과와 비교한다.
-- 저장소 회귀 시험 전체(200개 × 4설정)는 장치 쪽 제품 코드가 `f4f3925`일 때의 실행 파일로 돌렸다. 그 뒤 제품 코드에서 바뀐 것은 오류로 끝나는 길뿐이다: 오류 줄을 stderr에 쓰는 방식(`256e65f`, `3e24ea2`)과 쓰는 시점(`301fa13`). 마지막 실행 파일로는 시험 프로그램과 FSI 케이스 4개의 실제 솔버 비교를 다시 했고, 회귀 시험 전체는 다시 돌리지 않았다.
+- 최종 상태(`bbfe717`)로 다시 돌리는 실행이 아직 끝나지 않았다: 결함 주입 목록 전체(솔버 계층 271개, 장치 계층 279개), FSI 케이스 4개의 실제 솔버 비교 72회, 저장소 회귀 시험 전체. `bbfe717`에서 끝낸 것은 시험 프로그램(프로세스 1~16개), 경고 확인, 바뀌거나 새로 넣은 결함 항목(35개와 18개)이다. 회귀 시험 전체를 마지막으로 끝까지 돌린 실행 파일은 `301fa13`이고(`docs/gpu-port-done.md` 6.13절), 그 뒤 제품 코드에서 바뀐 것은 스위치를 읽지 못한 프로세스의 오류 길(`29a90e6`), 시작 단계의 장치 고르기와 장치 줄, 장치 복사본 소멸자의 고정 문구(`bbfe717`)다.
 - NVIDIA 컴파일러(`nvc++`)의 FMA 금지 옵션 `-Mnofma`는 CMake에 넣기만 했고 실행해 보지 못했다(이 환경에 컴파일러가 없고, 매뉴얼 사이트도 열리지 않았다). 그 컴파일러로 빌드하는 날 4.1의 5번으로 확인한다.
 - 기록 런타임으로 2^31을 넘는 크기를 시험할 때 교환 목록(halo)은 그 크기로 넣어 보지 않았다. 행렬 구조와 벡터, 실행 격자의 한계는 넣어 봤다.
 
@@ -62,7 +62,7 @@ GPU에서 실행한 적이 한 번도 없다. 첫 작업은 실제 해석이 아
 
 1. 빌드. `-DSV_USE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=90`(H100·GH200)으로 설정한다. 아키텍처를 주지 않으면(`OFF`, `0`, 빈 값도 주지 않은 것으로 본다) 설정이 멈춘다. 숫자를 직접 주는 쪽을 권한다. `native`(CMake 3.24 이상)는 그 빌드 폴더에서 CUDA를 켤 때 CMake가 GPU를 찾았을 때만 받고, 그때 찾은 숫자를 컴파일러에 준다. GPU가 없는 로그인 노드에서 주면 `make` 도중 안쪽 프로젝트의 설정이 오류로 멈추고, 그 폴더는 다음 설정 때 GPU를 다시 찾는다(GPU 노드에서 같은 폴더로 `make`를 다시 하면 된다). `native`가 받아들여지는 길은 GPU가 있는 것처럼 답하는 모형으로만 지나가 봤다(`docs/gpu-port-done.md` 6.12절). 모듈이 넣어 주는 환경변수 `CUDAARCHS`, `CUDACXX`(뒤에 인자가 붙은 `nvcc -ccbin g++-12` 꼴 포함), `CUDAHOSTCXX`, `CUDAFLAGS`는 맨 위 `cmake` 때 캐시에 들어가 안쪽 프로젝트로 넘어가므로, 나중에 변수가 없는 셸에서 `make`를 해도 유지된다. 캐시에 들어간 값은 환경변수를 바꿔도 그대로다(거절된 `native` 포함): 바꾸려면 `-D`로 주거나 새 빌드 폴더를 쓴다. `FSILS device solver: CUDA back end for the compute capabilities 90; host compiler of the CUDA compiler: <경로>` 줄은 맨 위 `cmake` 명령의 출력이 아니라 `make` 도중 안쪽 프로젝트를 설정하는 단계의 출력에 나온다(`-j`로 돌리면 지나치기 쉽다). 빌드 뒤 `grep CMAKE_CUDA_ARCHITECTURES build-cuda/svMultiPhysics-build/CMakeCache.txt`가 `CMAKE_CUDA_ARCHITECTURES:STRING=90`을 내는지로 확인한다(실측). 지금까지는 nvcc 12.0.140 + g++-12, x86-64에서만 컴파일·링크했다. AArch64용 nvcc로는 컴파일해 본 적이 없다.
 2. C++ 컴파일러와 CUDA 호스트 컴파일러(`CMAKE_CUDA_HOST_COMPILER`)는 같은 GCC로 맞춘다. 실제로 쓰인 호스트 컴파일러는 위 상태 줄의 끝(`host compiler of the CUDA compiler:`)에 나온다. 값을 주면 `make`를 돌리는 셸의 `CUDAHOSTCXX`가 다른 것을 가리켜도 준 값이 쓰인다(실측, CMake 일곱 버전). 이 컨테이너에서는 g++ 13으로 링크하는데 CMake가 CUDA 호스트 컴파일러(g++-12)의 라이브러리 경로를 더해 `libgcc.a`가 12의 것으로 들어갔다(실측). 여기서는 문제가 없었지만 설치가 따로인 GCC 둘이면 링크 오류가 날 수 있다.
-3. `fsils_dev_test --backend cuda`를 프로세스 1개로 실행. 커널 템플릿 두 개(`for_kernel` 원소별 실행, `reduce_kernel` 블록별 부분합; 인스턴스는 14개, `docs/gpu-port-done.md` 6.4절)가 처음 실행되는 자리다. 실패하면 어느 연산인지 이름이 나온다. 1부는 `--backend cuda`에서 기준 루프와 상대 1e-13으로 비교하므로 FAIL은 차이가 그보다 클 때만 난다. 비트까지 같은지는 `[rank R] part 1: N of M comparisons with the reference were exact to the last bit` 줄에서 N = M인지로 본다(호스트 백엔드에서는 4,672 중 4,672). 백엔드를 만들 때 항목 0개짜리 실행(`for_kernel<Copy>` 하나)을 한 번 하므로, 커널 이미지를 이 GPU가 읽지 못하면(`cudaErrorNoKernelImageForDevice`, `cudaErrorInvalidKernelImage` 등) 장치 이름과 함께 여기서 바로 나온다. 이 시작 실행 자체도 GPU에서 돌려 본 적이 없다. 통과하면 `--seed 1`, `--seed 2`처럼 다른 무작위 데이터로도 돌린다(검사 수는 옵션 없는 실행과 같아야 한다).
+3. `fsils_dev_test --backend cuda`를 프로세스 1개로 실행. 커널 템플릿 두 개(`for_kernel` 원소별 실행, `reduce_kernel` 블록별 부분합; 인스턴스는 14개, `docs/gpu-port-done.md` 6.4절)가 처음 실행되는 자리다. 실패하면 어느 연산인지 이름이 나온다. 1부는 `--backend cuda`에서 기준 루프와 상대 1e-13으로 비교하므로 FAIL은 차이가 그보다 클 때만 난다. 비트까지 같은지는 `[rank R] part 1: N of M comparisons with the reference were exact to the last bit` 줄에서 N = M인지로 본다(호스트 백엔드에서는 4,672 중 4,672). 백엔드를 만들 때 항목 0개짜리 실행(`for_kernel<Copy>` 하나)을 한 번 하므로, 커널 이미지를 이 GPU가 읽지 못하면(`cudaErrorNoKernelImageForDevice`, `cudaErrorInvalidKernelImage` 등) 여기서 바로 오류가 나고, 오류문에 장치의 모델·compute capability와 이 프로그램의 커널이 빌드된 아키텍처가 함께 나온다(`it is a <모델> of compute capability M.m, and the kernels of this program were built for the compute capabilities 90 (CMAKE_CUDA_ARCHITECTURES)`. 문구는 대역으로만 봤다). 이 시작 실행 자체도 GPU에서 돌려 본 적이 없다. 통과하면 `--seed 1`, `--seed 2`처럼 다른 무작위 데이터로도 돌린다(검사 수는 옵션 없는 실행과 같아야 한다).
 4. 같은 시험을 `CUDA_DISABLE_PTX_JIT=1`을 주고 한 번 더 한다. 통과하면 미리 컴파일된 커널이 쓰이고 있는 것이다(JIT에 기대지 않는다).
 5. 호스트 쪽에 FMA가 섞이지 않았는지 본다. 아래가 0이어야 한다(AArch64의 `fmadd`·`fmsub`·`fmla`·`fmls`, SVE의 `fmad`·`fmsb`, x86-64의 `vfmadd` 계열을 센다). 이 명령은 교차 컴파일한 AArch64 목적 파일로 확인했다(실측, g++ 13.3): `-O3`에 CPU 옵션 네 가지(없음, `-mcpu=neoverse-v2`, `+sve`, `+sve`와 256비트 벡터)를 줬을 때 옵션 없이 35 / 32 / 32 / 20, `-ffp-contract=off`로 모두 0이었다. x86-64에서는 `-O3 -mfma`에서 옵션 없이 15, 옵션으로 0이다 (실측). 교차 컴파일한 것을 실행해 보지는 않았다.
 
@@ -81,7 +81,12 @@ GPU에서 실행한 적이 한 번도 없다. 첫 작업은 실제 해석이 아
    nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv
    ```
 
-8. 작은 케이스로 실제 솔버를 `SV_FSILS_DEVICE=cuda SV_FSILS_DEVICE_SYNC=1`로 실행하고 CPU 결과와 반복 수, 잔차를 비교.
+8. 작은 케이스로 실제 솔버를 `SV_FSILS_DEVICE=cuda SV_FSILS_DEVICE_SYNC=1`로 실행하고 CPU 결과와 반복 수, 잔차를 비교. 저장소의 FSI 케이스 네 개로는 아래 한 줄이 그 일을 한다(메시는 `git lfs pull`로 받는다. 두 실행 파일 자리에 CUDA 빌드의 `svmultiphysics`를 그대로 준다). `cuda_cgs2` 줄이 `ref`와는 `differs`(반올림 수준), `host_cgs2_grid`와의 쌍 줄은 `IDENTICAL`이기를 기대한다. AArch64에서는 쌍도 반올림 수준으로 다를 수 있다(아래 "알고 있는 위험"의 FMA 항목). 프로세스를 `mpirun`이 아닌 것으로 띄우는 곳에서는 `LAUNCHER="srun -n"`처럼 준다(`srun`으로는 해 보지 못했다). 스크립트의 줄과 종료 코드는 `docs/gpu-port-done.md` 4절에 있다.
+
+   ```bash
+   CONFIGS="host_cgs2_grid cuda_cgs2" DEVICE_ENV="SV_FSILS_DEVICE_SYNC=1" python3 tests/fsils_dev/compare_runs.py <svmultiphysics> <svmultiphysics> <실행 폴더>
+   ```
+
 9. 그 다음에 `SV_FSILS_DEVICE_PROFILE=1`로 연산별 시간을 본다.
 
 알고 있는 위험:
@@ -89,6 +94,7 @@ GPU에서 실행한 적이 한 번도 없다. 첫 작업은 실제 해석이 아
 - CPU의 격자 순서 합산과 GPU 결과가 비트 단위로 같으리라는 것은 기대일 뿐이다(`--fmad=false`와 호스트 쪽 FMA 금지로 같은 연산을 같은 순서로 하게 했다). 같은지는 위 3번의 `exact to the last bit` 줄로 보고(FAIL 유무만으로는 알 수 없다. `--backend cuda`의 1부는 상대 1e-13까지 허용한다), N < M인데 FAIL이 없으면 반올림 수준의 차이다. GPU의 배정밀도 나눗셈이 올바르게 반올림된다는 것은 확인하지 못한 가정이다(`Div` 커널은 나눗셈을 Newton 반복으로 전개한다).
 - AArch64에서는 FSILS 본체가 FMA를 쓰도록 컴파일되므로, 장치 경로와 FSILS의 비트 단위 일치는 x86-64(FMA 없이 컴파일)에서만 성립한다. 노드에서는 반올림 수준의 차이가 정상이다. 시험 프로그램은 FSILS가 FMA로 컴파일됐는지 스스로 판별해 그 경우 허용 오차로 비교한다.
 - 커널 안에서 난 오류는 `SV_FSILS_DEVICE_SYNC=1`이 아니면 그 다음 호출의 이름으로 보고된다. MPS에서는 한 프로세스의 치명적 오류가 같은 GPU의 모든 프로세스에 보고된다. 디버깅은 GPU당 프로세스 1개 + SYNC로 한다.
+- 장치가 할당을 거절하면(메모리 부족) 오류문 끝에 청한 바이트 수, 장치(번호, 모델, PCI 주소, UUID), 그 순간의 빈 메모리가 붙는다(`(N bytes were asked of CUDA device I of N (...), which had X of Y free at that moment)`. 대역으로만 봤다). 한 GPU를 여러 프로세스가 쓰면 빈 메모리는 다른 프로세스가 잡은 만큼 줄어 있다.
 - 프로세스마다 CUDA 컨텍스트가 하나씩 생긴다. 컨텍스트 메모리는 이 코드가 잡는 것이 아니라서 재지 못했다. GPU당 프로세스 수가 많으면(MPS 클라이언트 한도 포함, 웹 요약으로 48~60) 여기서 먼저 막힐 수 있다.
 - 장치 배정은 같은 노드에서 같은 장치 목록을 보는 프로세스끼리 순번을 매겨 블록으로 나눈다(`local_rank * 장치 수 / local_size`). 순번이 소켓을 번갈아 돌게 배치되면 가까운 GPU가 아닌 GPU를 쓰게 된다. 틀린 결과가 나오지는 않는다. 같은 장치들을 다른 순서로 보거나 겹치지만 다른 집합을 보는 프로세스들은 따로 묶이므로 한 GPU에 더 몰릴 수 있고(모형에서 프로세스 둘은 장치 0~3, 둘은 2·3만 볼 때 0·2·2·3), PCI 주소와 UUID가 모두 같은 장치들은 구별하지 못한다(모형에서 0·0·3·3). 그럴 때는 `On <노드>:` 줄에 보이므로 `SV_FSILS_DEVICE_ID`나 배치 시스템의 배정으로 바로잡는다.
 - `finalize()`를 거치지 않고 프로세스가 끝나면(오류로 끝날 때) 장치 메모리를 돌려주지 않고 요약도 찍지 않는다. 전역 상태는 소멸시키지 않으므로 정적 소멸 때 CUDA를 부르는 일은 없다. GPU에서 본 적은 없다.
@@ -124,7 +130,7 @@ GPU에서 실행한 적이 한 번도 없다. 첫 작업은 실제 해석이 아
 
 - 클러스터 사양 확인(모듈, CUDA 버전, MPI 종류, MPS 사용 가능 여부). 점검 스크립트는 2026-11-21에 사용자에게 전달했다.
 - 입력 값: 혈관별 탄성계수, Robin 계수, RCR 값, 입구 파형, 안정화 계수. 템플릿은 2026-11-21에 전달했다.
-- 첫 노드 작업용 작업 스크립트, 로그에서 조용한 실패를 걸러내는 스크립트, `domain_ids.dat` 생성 스크립트는 아직 없다. 걸러낼 것은 넷이다: 시작 줄(`run on a device`)이 없다, 종료 줄의 `left to the CPU solver` 앞 숫자가 0이 아니다, 반복 한계에 닿은 풀이가 있다, 종료 줄 없이 끝났다. 비교 실행에 한해서는 `compare_runs.py`가 앞의 셋을 실행마다 한 줄에 보여 준다(장치 풀이가 하나도 없는 장치 설정만 실패로 친다).
+- 첫 노드 작업용 작업 스크립트, 로그에서 조용한 실패를 걸러내는 스크립트, `domain_ids.dat` 생성 스크립트는 아직 없다. 걸러낼 것은 넷이다: 시작 줄(`run on a device`)이 없다, 종료 줄의 `left to the CPU solver` 앞 숫자가 0이 아니다, 반복 한계에 닿은 풀이가 있다, 종료 줄 없이 끝났다. 비교 실행에 한해서는 `compare_runs.py`가 앞의 셋을 실행마다 한 줄에 보여 준다(실패로 치는 것은 장치 풀이가 하나도 없거나 설정과 다르게 돈 장치 설정, 종료 코드가 0이 아니거나 출력이 없거나 시간 한도로 멈춘 실행이다. CPU로 넘어간 풀이나 반복 한계에 닿은 풀이는 줄에 숫자로만 나온다).
 - 정확도를 올리려면 선형 솔버 허용오차보다 Newton 허용오차가 지렛대다. 합성 케이스에서 선형 허용오차를 1e-4에서 1e-8로 조여도 수렴한 상태는 1e-10 수준으로만 달라졌고 비용은 2.6배였다 (실측, CPU).
 
 ### 4.5 알고 있고 고치지 않은 동작
@@ -140,7 +146,7 @@ GPU에서 실행한 적이 한 번도 없다. 첫 작업은 실제 해석이 아
 - `SV_FSILS_DEVICE`가 없거나 `off`이면 나머지 다섯 변수는 읽지 않는다. 값이 틀려도 오류가 없고 `[fsils_dev]` 줄도 나오지 않는다(실측). 작업 스크립트가 `SV_FSILS_DEVICE_SYNC=1` 같은 것만 넘기고 `SV_FSILS_DEVICE`를 빠뜨리면 말없이 CPU로 돈다. 로그에 시작 줄 `[fsils_dev] GMRES and CG of FSILS run on a device. Process 0 of N: ...`이 있는지로 확인한다(`grep -c 'run on a device' <로그>`가 1). `compare_runs.py`는 장치 설정의 실행에 장치 풀이가 없으면 `NO SOLVE RAN ON THE DEVICE`로 알린다.
 - 여러 프로세스가 함께 오류로 끝날 때 어느 프로세스의 줄까지 로그에 남는지는 런처에 달렸다(먼저 끝난 프로세스가 전체를 중단시킨다). 이유를 아는 프로세스의 줄은 다른 프로세스가 끝나기 전에 쓰이게 했지만(`301fa13`), 이미 쓰인 stderr를 런처가 끝까지 전달하는지는 Open MPI 4.1.6의 `mpirun`에서만 봤다(230회 중 230회, 실측). `srun` 등 다른 런처에서는 보지 못했다.
 - 정확한 붕괴(Krylov 공간이 해를 정확히 담는 경우) 뒤 `cgs2`는 잔차 노름을 1e-34 근처로, FSILS는 1e-17 근처로 보고한다. 참 잔차는 둘 다 1e-16 수준이다 (에이전트 보고). 로그의 잔차 숫자를 CPU 실행과 맞춰 볼 때 이 차이는 결함이 아니다.
-- 한 프로세스에서만 예외가 났는데 호출한 쪽이 그것을 잡고 계속 가면 프로세스들이 어긋난다(나머지는 MPI 안에서 기다린다). 솔버의 `main`은 어떤 예외에서도 모든 프로세스를 중단시키므로(`abort_mpi_if_needed`) 제품에서는 닿지 않는다. `fsils_solve`를 직접 부르는 다른 프로그램에만 해당한다.
+- 한 프로세스에서만 예외가 났는데 호출한 쪽이 그것을 잡고 계속 가면 프로세스들이 어긋난다(나머지는 MPI 안에서 기다린다). 솔버의 `main`은 어떤 예외에서도 모든 프로세스를 중단시키므로(`abort_mpi_if_needed`) 제품에서는 닿지 않는다. 시작 단계가 그 예다: 한 프로세스만 CUDA 장치를 얻지 못하면 그 프로세스는 오류 줄을 쓰고 끝나고, 나머지는 장치 목록을 모으는 `MPI_Gather` 안에 있다가 중단된다. `fsils_solve`를 직접 부르는 다른 프로그램에만 해당한다.
 - 개수 0인 `mdot`·`maxpy`에 블록 끝 바로 다음 벡터를 U로 주면 호스트 백엔드는 받아들인다. 장치에서는 블록이 맞닿아 있을 때 그것이 다른 블록의 핸들이어서 거부될 수 있다 (에이전트 보고, CPU 위의 대역 런타임). 솔버는 항상 블록의 시작을 넘긴다.
 - `memory_use().vectors`는 노드가 없는 행렬의 벡터 묶음마다 8바이트를 센다(장치에 0바이트를 요청하지 않으려고 둔 것이고 시험으로 고정돼 있다). 총량을 기대값과 맞춰 볼 때만 보인다.
 - `rcs` 전처리는 옮기지 않았을 뿐 아니라 FSILS 자체에서 결합 경계면·노드 없는 프로세스와 함께 쓸 수 없는 상태다(`docs/gpu-port-done.md` 6.9절).
