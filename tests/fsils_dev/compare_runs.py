@@ -7,7 +7,8 @@ usage: compare_runs.py REF_EXE NEW_EXE OUTDIR [case ...]
   REF_EXE   svmultiphysics built from sources without the device solver
   NEW_EXE   svmultiphysics built from this tree
   OUTDIR    where the runs are made (a copy of each case per run: its
-            files, and links to its folders)
+            files, and links to its folders, but to none the solver writes
+            its results to)
   case      directories below tests/cases, each with a solver.xml; default:
             the four FSI pipe cases
 
@@ -23,7 +24,14 @@ Environment:
               --allow-run-as-root for root, and with -x for every switch
               of the configuration). It has to hand the environment it
               is started in on to every process: the switches reach the
-              solver that way and no other
+              solver that way and no other. Its first word may be a path
+              from the directory this script is started in
+  RUN_TIMEOUT the seconds one run may take (default 3600; 0 for no limit).
+              A run that takes longer is stopped by this script (its
+              launcher is asked to end, and killed 30 s later if it has
+              not), its line says 'STOPPED BY THIS SCRIPT', and it counts
+              as a run that failed. The reference run on 1 process is the
+              one that takes longest
   DEVICE_ENV  space-separated NAME=VALUE pairs added to the environment of
               every run with a device, for example "SV_FSILS_DEVICE_SYNC=1".
               Not the three switches that make a configuration what it is
@@ -142,8 +150,23 @@ CUDA_ONLY = ('SV_FSILS_DEVICE_ID',)
 
 
 def launcher():
-    """The words of LAUNCHER, or None for the default (mpirun)."""
-    return os.environ.get('LAUNCHER', '').split() or None
+    """The words of LAUNCHER, or None for the default (mpirun). A first word
+    with a directory in it is taken from the directory this script was
+    started in: the runs are started in their run folders."""
+    words = os.environ.get('LAUNCHER', '').split()
+    if words and os.sep in words[0]:
+        words[0] = os.path.abspath(words[0])
+    return words or None
+
+
+def run_timeout():
+    """The seconds a run may take (RUN_TIMEOUT, default 3600), 0 for no limit;
+    None when RUN_TIMEOUT is not such a number."""
+    try:
+        limit = float(os.environ.get('RUN_TIMEOUT') or 3600)
+    except ValueError:
+        return None
+    return limit if 0 <= limit < float('inf') else None
 
 
 def device_env():
@@ -185,7 +208,31 @@ def output_dir(d, names, nprocs):
     return os.path.join(d, names[0] or '%d-procs' % nprocs)
 
 
+def link_case(src, d, own, top=True):
+    """Fills the run folder d from the case folder src. 'own' is the path of
+    the folder the solver.xml of the case names for its results, word by
+    word. The run folder gets no link to it, and none to a folder above it:
+    such a folder is made anew, with links to what else the case keeps in
+    it, so that a result folder inside the folder of the mesh leaves the
+    mesh where the run looks for it."""
+    for f in sorted(os.listdir(src)):
+        path = os.path.join(src, f)
+        if own and f == own[0]:
+            if len(own) > 1 and os.path.isdir(path):
+                os.makedirs(os.path.join(d, f))
+                link_case(path, os.path.join(d, f), own[1:], False)
+        elif os.path.isdir(path):
+            if not (top and re.fullmatch(r'\d+-procs', f)):
+                os.symlink(path, os.path.join(d, f))
+        elif not top:
+            os.symlink(path, os.path.join(d, f))
+        elif not (f.startswith('result_') or f.lower().endswith(('.png', '.gif', '.jpg', '.jpeg', '.avi', '.mp4'))):
+            shutil.copy(path, d)
+
+
 def run(case, name, exe, env, nprocs, out, names):
+    """Makes one run in a folder of its own. Returns the folder and the exit
+    status of the launcher, None for a run that this script stopped."""
     d = os.path.join(out, '%s_%s_%d' % (case.replace('/', '-'), name, nprocs))
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
@@ -193,15 +240,7 @@ def run(case, name, exe, env, nprocs, out, names):
     # and stored results, and links to its folders (the mesh), without the
     # output folders of a run that was made in the case folder itself: a run
     # would write through such a link, every run to the same folder.
-    src = os.path.join(CASES_DIR, case)
-    own = os.path.normpath(names[0]).split(os.sep)[0] if names[0] else None
-    for f in sorted(os.listdir(src)):
-        path = os.path.join(src, f)
-        if os.path.isdir(path):
-            if not re.fullmatch(r'\d+-procs', f) and f != own:
-                os.symlink(path, os.path.join(d, f))
-        elif not (f.startswith('result_') or f.lower().endswith(('.png', '.gif', '.jpg', '.jpeg', '.avi', '.mp4'))):
-            shutil.copy(path, d)
+    link_case(os.path.join(CASES_DIR, case), d, os.path.normpath(names[0]).split(os.sep) if names[0] else [])
     e = {k: v for k, v in os.environ.items() if not k.startswith('SV_FSILS_')}
     env = dict(env)
     if env:
@@ -219,10 +258,24 @@ def run(case, name, exe, env, nprocs, out, names):
         cmd += ['-np', str(nprocs)]
     cmd += [exe, 'solver.xml']
     with open(os.path.join(d, 'run.log'), 'w') as lo, open(os.path.join(d, 'run.err'), 'w') as le:
+        process = subprocess.Popen(cmd, cwd=d, stdout=lo, stderr=le, env=e)
         try:
-            rc = subprocess.run(cmd, cwd=d, stdout=lo, stderr=le, env=e, timeout=3600).returncode
+            rc = process.wait(timeout=run_timeout() or None)
         except subprocess.TimeoutExpired:
-            rc = 'TIMEOUT'
+            # The launcher is asked to end, so that it can end the processes
+            # it started, on other nodes too; only one that does not is
+            # killed, which may leave them behind.
+            rc = None
+            process.terminate()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
     return d, rc
 
 
@@ -345,6 +398,9 @@ def main():
     if taken:
         sys.exit('DEVICE_ENV cannot set %s: the configurations do (CONFIGS chooses among them), and a run would '
                  'be reported under the name of a configuration it did not have' % ' and '.join(taken))
+    if run_timeout() is None:
+        sys.exit('RUN_TIMEOUT takes the seconds a run may take, 0 for no limit; not understood: '
+                 + os.environ['RUN_TIMEOUT'])
     first = (launcher() or ['mpirun'])[0]
     if shutil.which(first) is None:
         sys.exit("the launcher '%s' is not found (%s)"
@@ -378,12 +434,19 @@ def main():
                 made[name] = result
                 dev = device_summary(d)
                 summary = 'device solves %d (GMRES %d, CG %d), on the CPU %d' % dev if dev else ''
-                where = '%-24s np %d %-17s exit %s' % (case, nprocs, name, rc)
+                if rc is None:
+                    ended = 'STOPPED BY THIS SCRIPT after %g s (RUN_TIMEOUT)' % run_timeout()
+                else:
+                    ended = 'exit %d' % rc
+                where = '%-24s np %d %-17s %s' % (case, nprocs, name, ended)
                 if name == 'ref':
                     ref = result
-                if rc != 0:
+                if rc is None:
                     bad.add(name)
-                    unusable[name] = 'ended with exit status %s' % rc
+                    unusable[name] = 'was stopped by this script after %g s (RUN_TIMEOUT)' % run_timeout()
+                elif rc != 0:
+                    bad.add(name)
+                    unusable[name] = 'ended with exit status %d' % rc
 
                 # Did the run use the device as its configuration says? A run
                 # that failed may have ended before its closing line.
@@ -414,6 +477,8 @@ def main():
                     bad.add(name)
                     unusable.setdefault(name, short)
                     print('%s  %s' % (where, why), flush=True)
+                elif name == 'ref' and rc is None:
+                    print(where, flush=True)
                 elif name == 'ref':
                     try:
                         print('%s  history rows %d' % (where, len(rows(os.path.join(result[0], 'histor.dat')))), flush=True)
