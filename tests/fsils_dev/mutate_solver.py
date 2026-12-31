@@ -497,6 +497,8 @@ M = [
   "  // The device solver keeps a copy of the structure of an lhs.\n  fsils_dev::invalidate(lhs);\n", ""),
  ('lhs.cpp: fsils_lhs_create keeps the device copy', 'lhs.cpp',
   "  // A device copy of what this lhs held before is stale from here on.\n  fsils_dev::invalidate(lhs);\n", ""),
+ ('~System: memory that runs out inside the release itself is not said', S,
+  "    try {\n      release();\n    } catch (const std::exception& e) {", "    try {\n      release();\n    } catch (const std::runtime_error& e) {"),
 ]
 
 

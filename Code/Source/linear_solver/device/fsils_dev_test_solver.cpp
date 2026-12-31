@@ -2614,13 +2614,14 @@ class WriteWatch
       return read_ >= 0;
     }
 
-    // Whether anything has been written to stderr since the watch began.
+    // Whether anything has reached stderr since the watch began. What a
+    // program has left in a buffer of the stream has not: nothing is
+    // flushed here.
     bool written() const
     {
       if (read_ < 0) {
         return false;
       }
-      std::fflush(stderr);
       struct pollfd waiting = {read_, POLLIN, 0};
       return poll(&waiting, 1, 0) == 1 && (waiting.revents & POLLIN) != 0;
     }
@@ -2862,14 +2863,19 @@ void test_release_failure(const std::vector<Mesh>& meshes)
   // one that joins the line and its end, the two are written one after the
   // other. Every process makes the same number of tries: each one begins
   // with a solve.
+  //
+  // An allocation that fails inside the release itself (the back end needs
+  // memory for the text of its error) is an error of the release like any
+  // other: when it is the only one that fails, the line is written and
+  // names std::bad_alloc.
   const int tries = 64;
   for (int mode = 0; mode < 2; mode++) {
     const bool on = (mode == 1);
     const std::string how = where + (on ? "an allocation and all after it fail" : "one allocation fails")
         + " while the copy is destroyed: ";
-    std::string wrong, lastText;
+    std::string wrong, lastText, pattern;
     Writes lastWrites;
-    int failing = 0, beyond = 0;
+    int failing = 0, beyond = 0, saidNoMemory = 0;
     for (int k = 0; k < tries; k++) {
       std::unique_ptr<fsils_dev::Backend> doomedBe = make_backend(false, false);
       std::unique_ptr<fsils_dev::Solver> doomed(new fsils_dev::Solver(*doomedBe, options));
@@ -2877,11 +2883,14 @@ void test_release_failure(const std::vector<Mesh>& meshes)
       doomedBe->shutdown();
       Writes w;
       int failures = 0;
+      // An exception that leaves the destructor ends the program: say first where it is.
+      doing(how + "allocation " + std::to_string(k) + " of the destruction fails");
       const Text t = captured_writes([&] {
         const FailingNew memory(k, on);
         doomed.reset();
         failures = new_failures;
       }, w);
+      doing("");
       const bool whole = std::count(t.err.begin(), t.err.end(), '\n') == 1 && t.err.compare(0, who.size(), who) == 0
           && t.err.size() > tail.size() && t.err.compare(t.err.size() - tail.size() - 1, std::string::npos, tail + "\n") == 0;
       bool good = t.out.empty();
@@ -2892,6 +2901,10 @@ void test_release_failure(const std::vector<Mesh>& meshes)
       } else {
         failing++;
         good = good && beyond == 0 && (whole || t.err.empty()) && (w.calls < 0 || w.calls <= 2);
+        if (whole && t.err.find(": std::bad_alloc " + tail) != std::string::npos) {
+          saidNoMemory++;
+        }
+        pattern += t.err.empty() ? '-' : (t.err.find("std::bad_alloc") != std::string::npos ? 'm' : 's');
         lastText = t.err;
         lastWrites = w;
       }
@@ -2903,6 +2916,10 @@ void test_release_failure(const std::vector<Mesh>& meshes)
     check(wrong.empty(), how + "the destructor does not throw, and stderr gets the whole line or nothing", wrong);
     check(failing > 0 && beyond > 0, how + "the tries reach every allocation of the destruction, and go beyond the last",
         std::to_string(failing) + " tries with a failure, " + std::to_string(beyond) + " without, of " + std::to_string(tries));
+    if (!on) {
+      check(saidNoMemory > 0, how + "when it is one of the release itself, the line is written and names std::bad_alloc as the error "
+          "of the release", "per allocation that failed (m: a line with std::bad_alloc, s: another line, -: nothing): " + pattern);
+    }
     const bool lastWhole = !lastText.empty() && lastText.back() == '\n' && lastText.compare(0, who.size(), who) == 0
         && lastText.find("shut down") != std::string::npos;
     if (lastWrites.calls < 0) {
@@ -3579,12 +3596,13 @@ void test_dispatch(const std::vector<Mesh>& meshes)
           check(comparisons == 1 && saidBefore == (when == before), name + (when == before ? "this process, which cannot read "
               "its own switches, has written its line when it compares them with those of the others" : "this process has "
               "written nothing when it compares its switches with those of the others: the error is found after that"),
-              std::to_string(comparisons) + " comparison(s), " + (saidBefore ? "a line" : "nothing") + " written before the first");
+              (comparisons == 0) ? std::string("the switches were not compared at all") : std::to_string(comparisons)
+              + " comparison(s), " + (saidBefore ? "a line" : "nothing") + " written before the first");
         }
       } else if (!unwatched) {
         unwatched = true;
-        not_run("[switches] the line of an error of fsils_solve reaches stderr with one write call",
-            "stderr of this process cannot be sent to a datagram socket");
+        not_run("[switches] the line of an error of fsils_solve reaches stderr with one write call, and it is written before or "
+            "after the comparison of the switches as the kind of error asks", "stderr of this process cannot be sent to a datagram socket");
       }
     }
     if (finalizeFirst) {
@@ -4121,7 +4139,17 @@ void run_solver_tests()
 // can make it fail (FailingNew). Without such a test it is malloc, as the
 // one of the C++ library is.
 //
-void* operator new(std::size_t size)
+// Not inlined: a compiler that puts these bodies into their callers sees
+// free() there for memory of an operator new it has not inlined, and warns
+// of a pair that does not match (-Wmismatched-new-delete of g++ 12 and 13).
+//
+#if defined(__GNUC__)
+#define FSILS_DEV_TEST_NOINLINE __attribute__((noinline))
+#else
+#define FSILS_DEV_TEST_NOINLINE
+#endif
+
+FSILS_DEV_TEST_NOINLINE void* operator new(std::size_t size)
 {
   if (fsils_dev_test::new_has_to_fail()) {
     throw std::bad_alloc();
@@ -4133,12 +4161,12 @@ void* operator new(std::size_t size)
   return p;
 }
 
-void operator delete(void* p) noexcept
+FSILS_DEV_TEST_NOINLINE void operator delete(void* p) noexcept
 {
   std::free(p);
 }
 
-void operator delete(void* p, std::size_t) noexcept
+FSILS_DEV_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept
 {
   std::free(p);
 }

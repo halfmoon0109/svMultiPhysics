@@ -18,10 +18,13 @@
 
 #include "mpi.h"
 
+#include <unistd.h>
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 
@@ -39,6 +42,59 @@ long n_passed = 0;
 long n_failed = 0;
 long n_not_run = 0;
 
+// For ended_by_terminate(): what doing() was told, the name of the last
+// check, and stdout and stderr as they were when the program started.
+char doing_text[700] = "";
+char last_check[700] = "";
+int started_stdout = -1;
+int started_stderr = -1;
+
+//---------------------
+// ended_by_terminate
+//---------------------
+// The terminate handler of the program. Without it, an exception that
+// leaves a destructor ends the program with the signal of abort() and
+// nothing else: the text of the C++ library goes to stderr, which a test
+// may have sent to a socket, and no line says which test it was. No memory
+// is asked for here: the test in question may be the one that makes
+// allocations fail.
+//
+void ended_by_terminate()
+{
+  char why[400] = "no exception is active";
+  try {
+    if (std::current_exception()) {
+      std::rethrow_exception(std::current_exception());
+    }
+  } catch (const std::exception& e) {
+    std::snprintf(why, sizeof(why), "%s", e.what());
+  } catch (...) {
+    std::snprintf(why, sizeof(why), "an exception that is no std::exception");
+  }
+  char line[2200];
+  int n = std::snprintf(line, sizeof(line), "ERROR [rank %d] the test program is ended by std::terminate (an exception left a "
+      "destructor or a function that does not throw): %s%s%s%s%s\n", rank, why, doing_text[0] != 0 ? "; it was here: " : "",
+      doing_text, last_check[0] != 0 ? "; the last check before that: " : "", last_check);
+  if (n >= static_cast<int>(sizeof(line))) {
+    n = static_cast<int>(sizeof(line)) - 1;
+    line[n - 1] = '\n';
+  }
+  if (started_stdout >= 0) {
+    dup2(started_stdout, 1);
+  }
+  if (started_stderr >= 0) {
+    dup2(started_stderr, 2);
+  }
+  for (int done = 0; n > 0 && done < n;) {
+    const ssize_t w = write(1, line + done, static_cast<size_t>(n - done));
+    if (w <= 0) {
+      break;
+    }
+    done += static_cast<int>(w);
+  }
+  std::abort();
+}
+
 };
 
 std::uint64_t seeded(const std::uint64_t seed)
@@ -46,8 +102,14 @@ std::uint64_t seeded(const std::uint64_t seed)
   return seed + 0xD6E8FEB86659FD93ull * args.seed;
 }
 
+void doing(const std::string& what)
+{
+  std::snprintf(doing_text, sizeof(doing_text), "%s", what.c_str());
+}
+
 bool check(const bool ok, const std::string& name, const std::string& detail)
 {
+  std::snprintf(last_check, sizeof(last_check), "%s", name.c_str());
   if (ok) {
     n_passed++;
   } else {
@@ -164,6 +226,9 @@ int main(int argc, char* argv[])
   MPI_Init(&argc, &argv);
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);
+  started_stdout = dup(1);
+  started_stderr = dup(2);
+  std::set_terminate(ended_by_terminate);
   {
     MPI_Comm node;
     MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &node);

@@ -63,6 +63,13 @@ bool check(const bool ok, const std::string& name, const std::string& detail = "
 // Records that a check could not be made here and why (no failure).
 void not_run(const std::string& name, const std::string& why);
 
+// Says what this process is about to do, for the line the program leaves
+// behind when std::terminate ends it (an exception that left a destructor
+// does that): a test that may end so names its step here first. "" takes
+// the text back. The line is written to the stdout the program was started
+// with, wherever a test has sent stdout and stderr at that moment.
+void doing(const std::string& what);
+
 // True if fn() throws a std::runtime_error whose text contains every
 // one of the parts in 'parts' (separated by '|'); recorded as a check.
 bool check_throws(const std::function<void()>& fn, const std::string& parts, const std::string& name);
