@@ -70,8 +70,17 @@ GPU에서 실행한 적이 한 번도 없다. 첫 작업은 실제 해석이 아
    objdump -d build-cuda/svMultiPhysics-build/Source/linear_solver/CMakeFiles/_simvascular_linear_solver.dir/device/fsils_dev_host.cpp.o | grep -c -E 'fn?m(add|sub|ad|sb|la|ls)'
    ```
 
-6. 같은 시험을 프로세스 2, 4개로, 그리고 GPU 하나에 여러 프로세스(MPS)로. CPU에서는 호스트 백엔드로 프로세스 16개까지 돌렸다. 시험 프로그램 2부는 MPI 함수 10개를 다시 정의해 호출을 기록하므로(PMPI), 노드의 MPI에서 링크 오류가 나면 그 MPI의 프로파일링 인터페이스 문제다(Open MPI 4.1.6에서만 해 봤다).
-7. 프로세스가 GPU에 고르게 갔는지 본다. `fsils_dev_test --backend cuda`는 프로세스마다 `[rank R] part 1 runs on: CUDA device d of n (<모델>, compute capability M.m), <빈 메모리> of <전체> free at start, local rank r of m; device memory in use: ...` 줄을 찍는다(시험이 직접 만드는 백엔드도 솔버와 같은 식으로 장치를 고른다). 실제 솔버의 장치 줄은 프로세스 0만 출력하므로 `nvidia-smi`로 본다. 노드 안 순번을 얻는 `MPI_Comm_split_type`이 프로세스마다 따로 묶이면 모든 프로세스가 장치 0에 몰리는데, 그때는 순번이 모두 `local rank 0 of 1`로 나온다. 이 줄은 GPU가 있어야 나오므로 실제로 본 적은 없다.
+6. 같은 시험을 프로세스 2, 4개로, 그리고 GPU 하나에 여러 프로세스(MPS)로. CPU에서는 호스트 백엔드로 프로세스 16개까지 돌렸다. 시험 프로그램 2부는 MPI 함수 13개를 다시 정의해 호출을 기록하므로(PMPI), 노드의 MPI에서 링크 오류가 나면 그 MPI의 프로파일링 인터페이스 문제다(Open MPI 4.1.6에서만 해 봤다).
+7. 프로세스가 GPU에 고르게 갔는지 본다. 실제 솔버는 첫 장치 풀이 줄 바로 뒤에 노드마다 `[fsils_dev] On <노드>: device <PCI 주소> UUID <식별자> for process(es) <순위>; device ...` 한 줄을 낸다(프로세스 0이 모아서 출력). GPU마다 프로세스 수가 같아야 한다. `fsils_dev_test --backend cuda`는 프로세스마다 `[rank R] part 1 runs on: CUDA device d of n (<모델>, compute capability M.m, <PCI 주소> UUID <식별자>), <빈 메모리> of <전체> free at start, local rank r of m among the processes of the node that see the same devices (k on the node); device memory in use: ...` 줄을 찍는다(시험이 직접 만드는 백엔드도 솔버와 같은 식으로 장치를 고른다). 아래 두 명령과 맞춰 본다: 첫째는 GPU의 번호·bus id·UUID, 둘째는 프로세스가 올라간 GPU다. 줄에 적는 꼴(bus id `00000000:01:00.0`, UUID는 `GPU-` 없이 소문자)은 기억에 따른 것이고 실제 출력과 맞춰 본 적이 없다. 둘째 명령에서 솔버 프로세스 하나가 GPU 여러 개에 보이면 장치 목록을 읽는 호출(`cudaGetDeviceProperties`)이 그 GPU들에 컨텍스트를 만든 것이다(만들지 않는다고 알고 있으나 확인하지 못했다. 그렇다면 알려 주면 고친다). 순번이 모두 `local rank 0 of 1`이고 `(1 on the node)`이면 `MPI_Comm_split_type`이 프로세스를 따로 묶은 것이다. 이 줄들은 GPU가 있어야 나오므로 실제로 본 적은 없고, CUDA 런타임을 CPU에서 흉내 내는 대역으로만 봤다(`docs/gpu-port-done.md` 6.13절).
+
+   ```bash
+   nvidia-smi --query-gpu=index,pci.bus_id,uuid --format=csv
+   ```
+
+   ```bash
+   nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv
+   ```
+
 8. 작은 케이스로 실제 솔버를 `SV_FSILS_DEVICE=cuda SV_FSILS_DEVICE_SYNC=1`로 실행하고 CPU 결과와 반복 수, 잔차를 비교.
 9. 그 다음에 `SV_FSILS_DEVICE_PROFILE=1`로 연산별 시간을 본다.
 
@@ -81,7 +90,7 @@ GPU에서 실행한 적이 한 번도 없다. 첫 작업은 실제 해석이 아
 - AArch64에서는 FSILS 본체가 FMA를 쓰도록 컴파일되므로, 장치 경로와 FSILS의 비트 단위 일치는 x86-64(FMA 없이 컴파일)에서만 성립한다. 노드에서는 반올림 수준의 차이가 정상이다. 시험 프로그램은 FSILS가 FMA로 컴파일됐는지 스스로 판별해 그 경우 허용 오차로 비교한다.
 - 커널 안에서 난 오류는 `SV_FSILS_DEVICE_SYNC=1`이 아니면 그 다음 호출의 이름으로 보고된다. MPS에서는 한 프로세스의 치명적 오류가 같은 GPU의 모든 프로세스에 보고된다. 디버깅은 GPU당 프로세스 1개 + SYNC로 한다.
 - 프로세스마다 CUDA 컨텍스트가 하나씩 생긴다. 컨텍스트 메모리는 이 코드가 잡는 것이 아니라서 재지 못했다. GPU당 프로세스 수가 많으면(MPS 클라이언트 한도 포함, 웹 요약으로 48~60) 여기서 먼저 막힐 수 있다.
-- 장치 배정은 노드 안 순번을 블록으로 나눈다(`local_rank * 장치 수 / local_size`). 순번이 소켓을 번갈아 돌게 배치되면 가까운 GPU가 아닌 GPU를 쓰게 된다. 틀린 결과가 나오지는 않는다.
+- 장치 배정은 같은 노드에서 같은 장치 목록을 보는 프로세스끼리 순번을 매겨 블록으로 나눈다(`local_rank * 장치 수 / local_size`). 순번이 소켓을 번갈아 돌게 배치되면 가까운 GPU가 아닌 GPU를 쓰게 된다. 틀린 결과가 나오지는 않는다. 같은 장치들을 다른 순서로 보거나 겹치지만 다른 집합을 보는 프로세스들은 따로 묶이므로 한 GPU에 더 몰릴 수 있고(모형에서 프로세스 둘은 장치 0~3, 둘은 2·3만 볼 때 0·2·2·3), PCI 주소와 UUID가 모두 같은 장치들은 구별하지 못한다(모형에서 0·0·3·3). 그럴 때는 `On <노드>:` 줄에 보이므로 `SV_FSILS_DEVICE_ID`나 배치 시스템의 배정으로 바로잡는다.
 - `finalize()`를 거치지 않고 프로세스가 끝나면(오류로 끝날 때) 장치 메모리를 돌려주지 않고 요약도 찍지 않는다. 전역 상태는 소멸시키지 않으므로 정적 소멸 때 CUDA를 부르는 일은 없다. GPU에서 본 적은 없다.
 - CUDA 런타임은 정적으로 링크된다. 같은 프로세스에 다른 CUDA 런타임을 들여오는 라이브러리(CUDA 지원 MPI, Trilinos 등)가 있으면 런타임이 둘이 된다. CUDA를 쓰는 Trilinos·PETSc와 함께 빌드한 적은 없다.
 - 장치 메모리를 해제하기 전에 장치를 기다리게 했다(`cudaFree`가 앞선 커널을 기다려 준다는 문서 보장이 없어서). 해제는 버퍼가 커질 때와 끝날 때뿐이라 비용은 작을 것으로 본다 (추정).

@@ -57,10 +57,17 @@ struct Options
   // over its devices in blocks, device = local_rank * devices / local_size.
   int device_id = -1;
 
-  // Rank of this process among the processes of its node, and their number
-  // (the caller gets them from MPI; this layer does not include MPI).
+  // Rank of this process among the processes of its node that see the same
+  // CUDA devices (cuda_visible_devices() gives the same text), and their
+  // number. The caller gets them from MPI; this layer does not include MPI.
+  // Counted over all processes of the node instead, processes that were
+  // each given a part of its devices would leave some of them unused.
   int local_rank = 0;
   int local_size = 1;
+
+  // The number of all processes of the node, whatever they see. It is only
+  // said in the line of the back end, next to the two above.
+  int node_size = 1;
 
   // Host back end: add up reductions in the order of the CUDA grid instead
   // of the order of FSILS. The first reproduces the arithmetic of the GPU
@@ -107,6 +114,10 @@ class Backend
 
     // One line for the log: device and memory.
     virtual std::string describe() const = 0;
+
+    // What tells the device of this back end from the other devices of its
+    // node; empty for a back end without a device (host).
+    virtual std::string device() const = 0;
 
     virtual MemoryUse memory_use() const = 0;
     virtual Counters counters() const = 0;
@@ -244,6 +255,13 @@ class Backend
 // make_cuda_backend() throws.
 Backend* make_host_backend(const Options& options);
 Backend* make_cuda_backend(const Options& options);
+
+// The CUDA devices this process can see, in the order of their numbers:
+// one line each with what Backend::device() gives for it. Two processes of
+// a node see the same devices under the same numbers exactly if they get
+// the same text. It does not make any device the current one. Exists in
+// every build; without CUDA it throws as make_cuda_backend() does.
+std::string cuda_visible_devices();
 
 };
 

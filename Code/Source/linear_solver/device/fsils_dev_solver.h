@@ -35,7 +35,8 @@
 //                            that a fault is reported where it happened
 //   SV_FSILS_DEVICE_ID       n: the CUDA device of this process (normally the
 //                            same value is given to all). Default: the
-//                            processes of a node in blocks over its devices
+//                            processes of a node that see the same devices,
+//                            in blocks over those devices
 //   SV_FSILS_DEVICE_PROFILE  1: calls and seconds per kind of operation at the
 //                            end (implies waiting after every launch)
 //
@@ -107,6 +108,26 @@ void guarded(const std::function<void()>& fn);
 //---------------------------------
 // For the test program from here
 //---------------------------------
+
+// The rank of this process among the processes of 'comm' that give the
+// same key, counted in the order of their ranks in 'comm', and the number
+// of those processes. Every process of 'comm' calls it at the same time
+// (one MPI_Allgather of the lengths of the keys, one MPI_Allgatherv of
+// their characters: the keys themselves are compared; together they must
+// have fewer than 2^31 characters). The solver layer calls it with the
+// processes of a node and, as the key, the CUDA devices a process can see:
+// the result is Options::local_rank and Options::local_size.
+void place_among_same(const MPI_Comm comm, const std::string& key, int& rank, int& size);
+
+// Which process has which device, for the log. Every process of 'comm'
+// calls it at the same time with the name of its node, as MPI gives it,
+// and what tells its device from the others of that node
+// (Backend::device(); empty: none; of a longer text the first 95
+// characters count). Process 0 of 'comm' gets one line per node, each
+// ending in a new line, with the devices of the node and the ranks of
+// their processes in 'comm'; it gets nothing if no process has a device,
+// and every other process gets nothing (one MPI_Gather).
+std::string devices_of_processes(const MPI_Comm comm, const std::string& node, const std::string& device);
 
 // An error of the linear system, not of the device: thrown with the text
 // of the CPU solver, by every process at once, and printed by the solver

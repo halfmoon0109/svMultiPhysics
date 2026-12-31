@@ -72,6 +72,12 @@ using namespace fsi_linear_solver;
 // was called, with how many values of which type, the operation of a
 // reduction, the other process and the tag of a message, the communicator.
 //
+// What a record holds for the communicator this process made with its last
+// MPI_Comm_split_type (in the solver layer: the processes of its node),
+// whose handle cannot be known beforehand.
+const MPI_Comm node_comm = MPI_COMM_SELF;
+MPI_Comm last_split = MPI_COMM_NULL;
+
 struct MpiCall
 {
   const char* name = "";
@@ -94,7 +100,7 @@ struct MpiCall
     const auto add = [&](const std::string& part) { what += (what.empty() ? "" : ", ") + part; };
     if (type != MPI_DATATYPE_NULL) {
       add(std::to_string(count) + ((type == MPI_DOUBLE_PRECISION) ? " MPI_DOUBLE_PRECISION" : (type == MPI_DOUBLE) ? " MPI_DOUBLE"
-          : (type == MPI_INTEGER) ? " MPI_INTEGER" : (type == MPI_INT) ? " MPI_INT" : " of another type"));
+          : (type == MPI_INTEGER) ? " MPI_INTEGER" : (type == MPI_INT) ? " MPI_INT" : (type == MPI_CHAR) ? " MPI_CHAR" : " of another type"));
     }
     if (op != MPI_OP_NULL) {
       add((op == MPI_SUM) ? "sum" : (op == MPI_MAX) ? "max" : (op == MPI_MIN) ? "min" : "another operation");
@@ -105,7 +111,9 @@ struct MpiCall
     if (tag >= 0) {
       add("tag " + std::to_string(tag));
     }
-    if (comm != MPI_COMM_WORLD && comm != MPI_COMM_NULL) {
+    if (comm == node_comm) {
+      add("on the communicator of the last MPI_Comm_split_type");
+    } else if (comm != MPI_COMM_WORLD && comm != MPI_COMM_NULL) {
       add("not on MPI_COMM_WORLD");
     }
     return std::string(name) + "(" + what + ")";
@@ -134,6 +142,19 @@ MpiCall plain_call(const char* name, const MPI_Comm comm)
   return call;
 }
 
+// A call that collects 'count' values of every process: on all of them
+// (root -1), or on one.
+MpiCall gathering(const char* name, const size_t count, const MPI_Datatype type, const int root, const MPI_Comm comm)
+{
+  MpiCall call;
+  call.name = name;
+  call.count = static_cast<int>(count);
+  call.type = type;
+  call.peer = root;
+  call.comm = comm;
+  return call;
+}
+
 typedef std::vector<MpiCall> MpiCalls;
 
 // Where the MPI functions at the end of this file note their calls, if
@@ -155,13 +176,27 @@ void note_mpi_call(const char* name, const int count, const MPI_Datatype type, c
     call.op = op;
     call.peer = peer;
     call.tag = tag;
-    call.comm = comm;
+    call.comm = (comm != MPI_COMM_NULL && comm == last_split) ? node_comm : comm;
     if (at_mpi_call) {
       at_mpi_call(call);
     }
     if (mpi_calls != nullptr) {
       mpi_calls->push_back(call);
     }
+  }
+}
+
+// The communicator the records name node_comm: from the MPI_Comm_split_type
+// that made it until it is freed (a later communicator may get its handle).
+void note_split(const MPI_Comm made)
+{
+  last_split = made;
+}
+
+void note_free(const MPI_Comm freed)
+{
+  if (freed == last_split) {
+    last_split = MPI_COMM_NULL;
   }
 }
 
@@ -898,6 +933,7 @@ std::unique_ptr<fsils_dev::Backend> make_backend(const bool grid, const bool rev
   if (args.backend == "cuda") {
     options.local_rank = local_rank;
     options.local_size = local_size;
+    options.node_size = node_size;
     return std::unique_ptr<fsils_dev::Backend>(fsils_dev::make_cuda_backend(options));
   }
   return std::unique_ptr<fsils_dev::Backend>(fsils_dev::make_host_backend(options));
@@ -2721,6 +2757,18 @@ Text captured(const F& fn)
   return text;
 }
 
+int count_lines(const std::string& text, const std::string& part);
+
+// The lines in which process 0 says which process has which device; there
+// are none with the host back end, which has no device.
+const char* const device_line = "[fsils_dev] On ";
+
+// Number of lines of 'text' other than those.
+int count_other_lines(const std::string& text)
+{
+  return count_lines(text, "") - count_lines(text, device_line);
+}
+
 // Number of lines of 'text' that contain 'part'.
 int count_lines(const std::string& text, const std::string& part)
 {
@@ -2859,15 +2907,18 @@ void test_release_failure(const std::vector<Mesh>& meshes)
   // destruction, or that one and all after it, for every allocation the
   // destruction makes. An exception that left the destructor would end the
   // program here. The line is said whole or, where there was no memory to
-  // put it together, not at all; when only the last allocation fails, the
-  // one that joins the line and its end, the two are written one after the
-  // other. Every process makes the same number of tries: each one begins
-  // with a solve.
+  // put it together, a line that needs none is written in its place, with
+  // one write call; when only the last allocation fails, the one that
+  // joins the line and its end, the two are written one after the other.
+  // Every process makes the same number of tries: each one begins with a
+  // solve.
   //
   // An allocation that fails inside the release itself (the back end needs
   // memory for the text of its error) is an error of the release like any
   // other: when it is the only one that fails, the line is written and
   // names std::bad_alloc.
+  const std::string without_memory = "[fsils_dev] an error while a device copy of an FSILS matrix was destroyed (no memory, or no "
+      "text, to say which)\n";
   const int tries = 64;
   for (int mode = 0; mode < 2; mode++) {
     const bool on = (mode == 1);
@@ -2875,7 +2926,7 @@ void test_release_failure(const std::vector<Mesh>& meshes)
         + " while the copy is destroyed: ";
     std::string wrong, lastText, pattern;
     Writes lastWrites;
-    int failing = 0, beyond = 0, saidNoMemory = 0;
+    int failing = 0, beyond = 0, saidNoMemory = 0, saidFixed = 0;
     for (int k = 0; k < tries; k++) {
       std::unique_ptr<fsils_dev::Backend> doomedBe = make_backend(false, false);
       std::unique_ptr<fsils_dev::Solver> doomed(new fsils_dev::Solver(*doomedBe, options));
@@ -2900,11 +2951,13 @@ void test_release_failure(const std::vector<Mesh>& meshes)
         good = good && whole && t.err.find("shut down") != std::string::npos && (w.calls < 0 || w.calls == 1);
       } else {
         failing++;
-        good = good && beyond == 0 && (whole || t.err.empty()) && (w.calls < 0 || w.calls <= 2);
+        const bool fixed = (t.err == without_memory);
+        good = good && beyond == 0 && (whole || fixed) && (w.calls < 0 || w.calls <= (fixed ? 1 : 2));
         if (whole && t.err.find(": std::bad_alloc " + tail) != std::string::npos) {
           saidNoMemory++;
         }
-        pattern += t.err.empty() ? '-' : (t.err.find("std::bad_alloc") != std::string::npos ? 'm' : 's');
+        saidFixed += fixed ? 1 : 0;
+        pattern += fixed ? 'f' : t.err.empty() ? '-' : (t.err.find("std::bad_alloc") != std::string::npos ? 'm' : 's');
         lastText = t.err;
         lastWrites = w;
       }
@@ -2913,12 +2966,16 @@ void test_release_failure(const std::vector<Mesh>& meshes)
             + one_line(t.out) + " / " + w.text();
       }
     }
-    check(wrong.empty(), how + "the destructor does not throw, and stderr gets the whole line or nothing", wrong);
+    check(wrong.empty(), how + "the destructor does not throw, and stderr gets the whole line or, with one write call, the line "
+        "that needs no memory", wrong);
+    check(saidFixed > 0, how + "where the line cannot be put together, the line that needs no memory is written in its place",
+        "per allocation that failed (f: the line that needs no memory, m: a line with std::bad_alloc, s: another line, -: nothing): " + pattern);
     check(failing > 0 && beyond > 0, how + "the tries reach every allocation of the destruction, and go beyond the last",
         std::to_string(failing) + " tries with a failure, " + std::to_string(beyond) + " without, of " + std::to_string(tries));
     if (!on) {
       check(saidNoMemory > 0, how + "when it is one of the release itself, the line is written and names std::bad_alloc as the error "
-          "of the release", "per allocation that failed (m: a line with std::bad_alloc, s: another line, -: nothing): " + pattern);
+          "of the release", "per allocation that failed (f: the line that needs no memory, m: a line with std::bad_alloc, s: another "
+          "line, -: nothing): " + pattern);
     }
     const bool lastWhole = !lastText.empty() && lastText.back() == '\n' && lastText.compare(0, who.size(), who) == 0
         && lastText.find("shut down") != std::string::npos;
@@ -3181,6 +3238,44 @@ void test_dispatch(const std::vector<Mesh>& meshes)
   Problem p(meshes[mesh_quadrants], 4);
   make_faces(p, 3, 3, false);
 
+  // What this process gives the others of its node as the list of the
+  // devices it can see, and what process 0 has to say about the devices of
+  // all processes: both from the pieces the solver layer uses. And the two
+  // parts of the line of a CUDA back end that do not change between two back
+  // ends of one process: its device, and the place of the process on its
+  // node (the test program found its place as the solver layer does).
+  std::string visible, devicesText, ownDevice, ownPlace;
+  {
+    std::string device, problem;
+    try {
+      if (!host) {
+        visible = fsils_dev::cuda_visible_devices();
+      }
+      const std::unique_ptr<fsils_dev::Backend> own = make_backend(false, false);
+      device = own->device();
+      if (!host) {
+        const std::string line = own->describe();
+        const size_t bracket = line.find("), ");
+        const size_t place = line.find(", local rank ");
+        const size_t end = line.find(" on the node)");
+        if (bracket != std::string::npos && place != std::string::npos && end != std::string::npos && bracket < place && place < end) {
+          ownDevice = line.substr(0, bracket + 3);
+          ownPlace = line.substr(place, end + 13 - place);
+        } else {
+          problem = "the line of the CUDA back end has not the form 'CUDA device I of N (...), ..., local rank R of M ... (K on the node)': " + line;
+        }
+      }
+    } catch (const std::exception& e) {
+      problem = e.what();
+    }
+    check(problem.empty(), "[switches] the devices this process can see and the device of its back end can be asked for", problem);
+    char node[MPI_MAX_PROCESSOR_NAME + 1];
+    int length = 0;
+    MPI_Get_processor_name(node, &length);
+    node[length] = '\0';
+    devicesText = fsils_dev::devices_of_processes(p.lhs.commu.comm, node, device);
+  }
+
   const Request gmres3 = at_depth(make_request("GMRES, 3 unknowns per node, three coupled faces", LinearSolverType::LS_TYPE_GMRES, 3, 100, 10, res_all, 31), 2, 4);
   const Request gmres4 = at_depth(make_request("GMRES, 4 unknowns per node, two coupled faces", LinearSolverType::LS_TYPE_GMRES, 4, 5, 50, res_two, 32), 1, 6);
   const Request cg3 = at_depth(make_request("CG, 3 unknowns per node", LinearSolverType::LS_TYPE_CG, 3, 300, 0, res_none, 33), 5, 0);
@@ -3226,9 +3321,14 @@ void test_dispatch(const std::vector<Mesh>& meshes)
   // layer adds, between the two: at the first solve after finalize() one
   // reduction of 12 ints, in which the processes compare their switches (also
   // when no device is asked for: a process cannot know that of the others);
-  // when it starts its back end, the two calls with which a process finds
-  // its place among the processes of its node; and for GMRES with a coupled
-  // face the reduction of gmres_v (agreement_on_faces).
+  // when it starts its back end, the calls with which a process finds its
+  // place among the processes of its node that see the same devices (the
+  // node is split off, the lengths of the lists of visible devices and then
+  // the lists go to all its processes, the communicator is freed) and the
+  // one with which process 0 learns the device of every process (the name
+  // of a node as long as MPI allows and 96 characters for the device); and
+  // for GMRES with a coupled face the reduction of gmres_v
+  // (agreement_on_faces).
   const MPI_Comm comm = p.lhs.commu.comm;
   const auto calls_with_layer = [&](const Outcome& ref, const bool first, const bool starts, const bool gmres) {
     const auto solver = ref.calls.begin() + static_cast<std::ptrdiff_t>(ref.solverAt);
@@ -3238,7 +3338,10 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     }
     if (starts) {
       all.push_back(plain_call("MPI_Comm_split_type", comm));
-      all.push_back(plain_call("MPI_Comm_free", MPI_COMM_NULL));
+      all.push_back(gathering("MPI_Allgather", 1, MPI_INT, -1, node_comm));
+      all.push_back(gathering("MPI_Allgatherv", visible.size(), MPI_CHAR, -1, node_comm));
+      all.push_back(plain_call("MPI_Comm_free", node_comm));
+      all.push_back(gathering("MPI_Gather", MPI_MAX_PROCESSOR_NAME + 97, MPI_CHAR, 0, comm));
     }
     if (gmres && ref.coupled && size > 1) {
       all.push_back(reduction(1, MPI_INT, MPI_MAX, comm));
@@ -3382,6 +3485,14 @@ void test_dispatch(const std::vector<Mesh>& meshes)
         if (host) {
           check(count_lines(text.out, "host back end (a CPU standing in for a device), reductions in the order of FSILS; device memory in use:") == 2,
               name + "the first line and the summary of process 0 name the host back end and the order of FSILS", all);
+        } else {
+          // The solver layer has to tell its back end the place of the
+          // process as the test program found it: among the processes of
+          // the node that see the same devices, and how many the node has.
+          check(!ownDevice.empty() && text.out.find(first + ownDevice) != std::string::npos
+              && count_lines(text.out, ownPlace + "; device memory in use:") == 2,
+              name + "the first line and the summary of process 0 name its CUDA device and its place among the processes of its node",
+              all + " / expected: " + first + ownDevice + " ..." + ownPlace);
         }
         for (const std::string& reason : reasons) {
           check(count_lines(text.out, "[fsils_dev] not on the device: " + reason + ". Such solves use the CPU solver of FSILS (said once).") == 1,
@@ -3390,8 +3501,16 @@ void test_dispatch(const std::vector<Mesh>& meshes)
         const std::string summary = "[fsils_dev] 5 solve(s) on the device (3 GMRES, 2 CG), " + std::to_string(nLeft)
             + " left to the CPU solver; the structure of a matrix was sent 2 time(s). ";
         check(count_lines(text.out, summary) == 1, name + "finalize: process 0 prints '" + summary + "'", all);
-        check(count_lines(text.out, "[fsils_dev]") == 2 + static_cast<int>(reasons.size()) && count_lines(text.out, "") == 2 + static_cast<int>(reasons.size()),
-            name + "process 0 prints these lines and no others (no profile was asked for)", all);
+        check(count_lines(text.out, "[fsils_dev]") - count_lines(text.out, device_line) == 2 + static_cast<int>(reasons.size())
+            && count_other_lines(text.out) == 2 + static_cast<int>(reasons.size()),
+            name + "process 0 prints these lines and, but for the devices of the processes, no others (no profile was asked for)", all);
+        // Which process has which device: said right after the first line,
+        // and not at all by the host back end, which has none.
+        check(text.out.find("; orthogonalisation mgs\n" + devicesText) != std::string::npos
+            && count_lines(text.out, device_line) == count_lines(devicesText, device_line) && (!host || devicesText.empty())
+            && (host || !devicesText.empty()),
+            name + (host ? "process 0 prints no line about devices: the host back end has none" : "after its first line process 0 "
+            "says which process has which device, node by node"), all + " / expected after the first line: " + one_line(devicesText));
       } else {
         check(text.out.empty(), name + "a process other than 0 prints nothing", all);
       }
@@ -3496,7 +3615,7 @@ void test_dispatch(const std::vector<Mesh>& meshes)
             name + "the host back end says that it adds up in the order of a CUDA grid", all);
       }
       check(count_lines(text.out, "[fsils_dev] profile of process 0, the device waiting after every launch (seconds: process 0 [largest of any process])") == 1
-          && count_lines(text.out, "") == 9, name + "finalize: process 0 prints the summary, the head of the profile and its six lines", all);
+          && count_other_lines(text.out) == 9, name + "finalize: process 0 prints the summary, the head of the profile and its six lines", all);
 
       // Every step of GMRES and of CG is one product: ls.itr of them,
       // but one more for a CG that its iteration limit ended.
@@ -3645,6 +3764,7 @@ void test_dispatch(const std::vector<Mesh>& meshes)
       fsils_dev::Options probe;
       probe.local_rank = local_rank;
       probe.local_size = local_size;
+      probe.node_size = node_size;
       const std::unique_ptr<fsils_dev::Backend> probed(fsils_dev::make_cuda_backend(probe));
     } catch (const std::exception& e) {
       built = e.what();
@@ -3851,7 +3971,7 @@ void test_dispatch(const std::vector<Mesh>& meshes)
       check(count_lines(text.out, "[fsils_dev] not on the device: coupled faces with different numbers of components. "
           "Such solves use the CPU solver of FSILS (said once).") == 1, name + "process 0 says once that coupled faces of different sizes keep solves on the CPU", all);
       check(count_lines(text.out, "[fsils_dev] 1 solve(s) on the device (1 GMRES, 0 CG), 4 left to the CPU solver; the structure of a matrix was sent 1 time(s). ") == 1
-          && count_lines(text.out, "") == 4, name + "finalize: process 0 counts 1 solve on the device and 4 left to the CPU solver", all);
+          && count_other_lines(text.out) == 4, name + "finalize: process 0 counts 1 solve on the device and 4 left to the CPU solver", all);
     }
     if (reads) {
       check(text.err.empty() && (rank == 0 || text.out.empty()), name + "solves left to the CPU: only process 0 prints, and nothing goes to stderr",
@@ -4054,6 +4174,217 @@ void provoke_error()
   MPI_Barrier(MPI_COMM_WORLD);
 }
 
+//----------------
+// test_placement
+//----------------
+// How a process finds its place among the processes that see the same
+// devices, and how process 0 learns which process has which device. Both
+// are given made-up keys, nodes and devices here, by a rule of the rank,
+// and each process counts from the rule alone what it has to get.
+//
+void test_placement()
+{
+  const std::string where = "[placement] ";
+  const MPI_Comm world = MPI_COMM_WORLD;
+
+  struct Rule
+  {
+    const char* name;
+    std::function<std::string(int)> key;
+  };
+  const std::string longKey(5000, 'k');
+  const std::vector<Rule> rules = {
+      {"every process has the same key", [](int) { return std::string("first device\nsecond device\n"); }},
+      {"every process has the empty key", [](int) { return std::string(); }},
+      {"every process has a key of its own", [](int r) { return "device " + std::to_string(r); }},
+      {"even and odd processes have two keys", [](int r) { return std::string((r % 2 == 0) ? "even" : "odd"); }},
+      {"process 0 has the empty key, the others one key", [](int r) { return std::string((r == 0) ? "" : "x"); }},
+      {"the last process has the empty key, the others one key", [](int r) { return std::string((r == size - 1) ? "" : "x"); }},
+      {"keys of one length that differ in their last character", [](int r) { return std::string((r % 3 == 0) ? "aaa" : "aab"); }},
+      {"keys of one length that differ in their first character", [](int r) { return std::string((r % 3 == 0) ? "baa" : "aaa"); }},
+      {"keys of which one begins with the other", [](int r) { return std::string((r % 2 == 0) ? "ab" : "abc"); }},
+      {"keys of 0, 1 and 2 equal characters", [](int r) { return std::string(static_cast<size_t>(r % 3), 'x'); }},
+      {"keys that give the same characters when written one after the other",
+          [](int r) { return std::string((r % 4 == 0) ? "a" : (r % 4 == 1) ? "bc" : (r % 4 == 2) ? "ab" : "c"); }},
+      {"keys of 5001 characters that differ in the last", [&](int r) { return longKey + ((r % 2 == 0) ? "0" : "1"); }},
+      {"keys with a zero byte in them", [](int r) { return std::string("a\0b", 3) + ((r % 2 == 0) ? std::string("\0", 1) : std::string("c")); }},
+  };
+  for (const Rule& rule : rules) {
+    const std::string mine = rule.key(rank);
+    int expectedRank = 0, expectedSize = 0;
+    for (int q = 0; q < size; q++) {
+      if (rule.key(q) == mine) {
+        expectedRank += (q < rank) ? 1 : 0;
+        expectedSize++;
+      }
+    }
+    int gotRank = -1, gotSize = -1;
+    MpiCalls calls;
+    {
+      const MpiRecord record(calls);
+      fsils_dev::place_among_same(world, mine, gotRank, gotSize);
+    }
+    check(gotRank == expectedRank && gotSize == expectedSize, where + "place_among_same, " + rule.name + ": the rank of this process "
+        "among those with its key, in the order of their ranks, and their number", "rank " + std::to_string(gotRank) + " of "
+        + std::to_string(gotSize) + ", expected " + std::to_string(expectedRank) + " of " + std::to_string(expectedSize));
+    check_calls({gathering("MPI_Allgather", 1, MPI_INT, -1, world), gathering("MPI_Allgatherv", mine.size(), MPI_CHAR, -1, world)}, calls,
+        where + "place_among_same, " + rule.name + ": the lengths of the keys go to all processes, then their characters");
+  }
+
+  // On a part of the processes: the ranks and the number are those of the
+  // communicator it is given, and so are its calls.
+  {
+    MPI_Comm half;
+    MPI_Comm_split(world, rank % 2, 0, &half);
+    const std::string mine = (rank % 4 < 2) ? "lower" : "upper";
+    int expectedRank = 0, expectedSize = 0;
+    for (int q = rank % 2; q < size; q += 2) {
+      if ((q % 4 < 2) == (rank % 4 < 2)) {
+        expectedRank += (q < rank) ? 1 : 0;
+        expectedSize++;
+      }
+    }
+    int gotRank = -1, gotSize = -1;
+    MpiCalls calls;
+    {
+      const MpiRecord record(calls);
+      fsils_dev::place_among_same(half, mine, gotRank, gotSize);
+    }
+    check(gotRank == expectedRank && gotSize == expectedSize, where + "place_among_same on every second process: only the processes "
+        "of the communicator it is given count", "rank " + std::to_string(gotRank) + " of " + std::to_string(gotSize) + ", expected "
+        + std::to_string(expectedRank) + " of " + std::to_string(expectedSize));
+    check_calls({gathering("MPI_Allgather", 1, MPI_INT, -1, half), gathering("MPI_Allgatherv", mine.size(), MPI_CHAR, -1, half)}, calls,
+        where + "place_among_same on every second process: its calls are on the communicator it is given");
+    MPI_Comm_free(&half);
+  }
+
+  // devices_of_processes. What process 0 has to get is written down a
+  // second time here, straight from the sentence in fsils_dev_solver.h:
+  // the nodes in the order of their first process, the devices of a node
+  // in the order of their first process, and with every device its
+  // processes, a run of ranks as first-last. Of the text of a device the
+  // first 95 characters count.
+  struct Layout
+  {
+    const char* name;
+    std::function<std::string(int)> node;
+    std::function<std::string(int)> device;
+    std::vector<std::string> literal;  // what process 0 gets on 1, 2, 3 and 4 processes, if it is written out here
+  };
+  const auto listed = [&](const Layout& l) {
+    const auto device = [&](const int q) { return l.device(q).substr(0, 95); };
+    bool any = false;
+    for (int q = 0; q < size; q++) {
+      any = any || !device(q).empty();
+    }
+    std::string text;
+    for (int a = 0; any && a < size; a++) {
+      bool firstOfNode = true;
+      for (int b = 0; b < a; b++) {
+        firstOfNode = firstOfNode && l.node(b) != l.node(a);
+      }
+      if (!firstOfNode) {
+        continue;
+      }
+      text += "[fsils_dev] On " + l.node(a) + ": ";
+      bool firstDevice = true;
+      for (int d = a; d < size; d++) {
+        const auto has = [&](const int q) { return q >= 0 && q < size && l.node(q) == l.node(a) && device(q) == device(d); };
+        bool firstOfDevice = (l.node(d) == l.node(a));
+        for (int b = 0; b < d; b++) {
+          firstOfDevice = firstOfDevice && !has(b);
+        }
+        if (!firstOfDevice) {
+          continue;
+        }
+        std::string ranks;
+        int count = 0;
+        for (int q = d; q < size; q++) {
+          if (!has(q)) {
+            continue;
+          }
+          count++;
+          if (has(q - 1)) {
+            continue;
+          }
+          int last = q;
+          while (has(last + 1)) {
+            last++;
+          }
+          ranks += (ranks.empty() ? "" : ", ") + std::to_string(q) + ((last > q) ? "-" + std::to_string(last) : "");
+        }
+        text += std::string(firstDevice ? "" : "; ") + (device(d).empty() ? "no device" : "device " + device(d))
+            + ((count > 1) ? " for processes " : " for process ") + ranks;
+        firstDevice = false;
+      }
+      text += "\n";
+    }
+    return text;
+  };
+  const std::string longNode(MPI_MAX_PROCESSOR_NAME - 1, 'n');
+  const std::vector<Layout> layouts = {
+      {"no process has a device", [](int) { return std::string("node"); }, [](int) { return std::string(); }, {"", "", "", ""}},
+      {"one node, every process has a device of its own", [](int) { return std::string("node"); },
+          [](int r) { return "d" + std::to_string(r); },
+          {"[fsils_dev] On node: device d0 for process 0\n", "[fsils_dev] On node: device d0 for process 0; device d1 for process 1\n",
+           "[fsils_dev] On node: device d0 for process 0; device d1 for process 1; device d2 for process 2\n",
+           "[fsils_dev] On node: device d0 for process 0; device d1 for process 1; device d2 for process 2; device d3 for process 3\n"}},
+      {"one node, two processes on every device", [](int) { return std::string("node"); }, [](int r) { return "d" + std::to_string(r / 2); },
+          {"[fsils_dev] On node: device d0 for process 0\n", "[fsils_dev] On node: device d0 for processes 0-1\n",
+           "[fsils_dev] On node: device d0 for processes 0-1; device d1 for process 2\n",
+           "[fsils_dev] On node: device d0 for processes 0-1; device d1 for processes 2-3\n"}},
+      {"one node, all processes on one device", [](int) { return std::string("node"); }, [](int) { return std::string("d"); },
+          {"[fsils_dev] On node: device d for process 0\n", "[fsils_dev] On node: device d for processes 0-1\n",
+           "[fsils_dev] On node: device d for processes 0-2\n", "[fsils_dev] On node: device d for processes 0-3\n"}},
+      {"two nodes in turn, one device each", [](int r) { return std::string((r % 2 == 0) ? "na" : "nb"); }, [](int) { return std::string("g"); },
+          {"[fsils_dev] On na: device g for process 0\n",
+           "[fsils_dev] On na: device g for process 0\n[fsils_dev] On nb: device g for process 1\n",
+           "[fsils_dev] On na: device g for processes 0, 2\n[fsils_dev] On nb: device g for process 1\n",
+           "[fsils_dev] On na: device g for processes 0, 2\n[fsils_dev] On nb: device g for processes 1, 3\n"}},
+      {"process 1 alone on a device between the others", [](int) { return std::string("node"); },
+          [](int r) { return std::string((r == 1) ? "x" : "y"); },
+          {"[fsils_dev] On node: device y for process 0\n", "[fsils_dev] On node: device y for process 0; device x for process 1\n",
+           "[fsils_dev] On node: device y for processes 0, 2; device x for process 1\n",
+           "[fsils_dev] On node: device y for processes 0, 2-3; device x for process 1\n"}},
+      {"process 0 has no device, the others share one", [](int) { return std::string("node"); },
+          [](int r) { return std::string((r == 0) ? "" : "d"); },
+          {"", "[fsils_dev] On node: no device for process 0; device d for process 1\n",
+           "[fsils_dev] On node: no device for process 0; device d for processes 1-2\n",
+           "[fsils_dev] On node: no device for process 0; device d for processes 1-3\n"}},
+      {"the last process has no device", [](int) { return std::string("node"); }, [](int r) { return std::string((r == size - 1) ? "" : "d"); }, {}},
+      {"two nodes of two processes, each with two devices", [](int r) { return "n" + std::to_string(r / 2 % 2); },
+          [](int r) { return "d" + std::to_string(r % 2); }, {}},
+      {"names of nodes as long as MPI allows that differ in their last character",
+          [&](int r) { return longNode.substr(1) + ((r % 2 == 0) ? "0" : "1"); }, [](int) { return std::string("d"); }, {}},
+      {"devices that differ after their 95th character only", [](int) { return std::string("node"); },
+          [](int r) { return std::string(95, 'u') + std::to_string(r); }, {}},
+      {"devices that differ in their 95th character", [](int) { return std::string("node"); },
+          [](int r) { return std::string(94, 'u') + ((r % 2 == 0) ? "a" : "b") + "tail"; }, {}},
+  };
+  for (const Layout& l : layouts) {
+    const std::string expected = listed(l);
+    std::string got;
+    MpiCalls calls;
+    {
+      const MpiRecord record(calls);
+      got = fsils_dev::devices_of_processes(world, l.node(rank), l.device(rank));
+    }
+    if (rank == 0) {
+      check(got == expected, where + "devices_of_processes, " + l.name + ": process 0 gets a line for every node with its devices and "
+          "their processes", one_line(got) + " / expected: " + one_line(expected));
+      if (size <= static_cast<int>(l.literal.size())) {
+        const std::string& literal = l.literal[static_cast<size_t>(size - 1)];
+        check(got == literal, where + "devices_of_processes, " + l.name + ": the text for " + std::to_string(size) + " process(es) as "
+            "it is written out in the test", one_line(got) + " / expected: " + one_line(literal));
+      }
+    } else {
+      check(got.empty(), where + "devices_of_processes, " + l.name + ": a process other than 0 gets nothing", one_line(got));
+    }
+    check_calls({gathering("MPI_Gather", MPI_MAX_PROCESSOR_NAME + 97, MPI_CHAR, 0, world)}, calls,
+        where + "devices_of_processes, " + l.name + ": one MPI_Gather to process 0, of a record of fixed length");
+  }
+}
+
 //---------------
 // make_backends
 //---------------
@@ -4088,6 +4419,31 @@ bool make_backends(std::vector<BackendUnderTest>& backends)
 }
 
 };
+
+//------------
+// find_place
+//------------
+// The place of this process, found as the solver layer finds it (start()
+// in fsils_dev_solver.cpp): among the processes of its node that see the
+// same CUDA devices. A process that cannot list its devices is placed among
+// those of its node that cannot either, and says what is wrong where it
+// makes its back end.
+//
+void find_place()
+{
+  std::string seen;
+  if (args.backend == "cuda") {
+    try {
+      seen = fsils_dev::cuda_visible_devices();
+    } catch (const std::exception&) {
+    }
+  }
+  MPI_Comm node;
+  MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &node);
+  MPI_Comm_size(node, &node_size);
+  fsils_dev::place_among_same(node, seen, local_rank, local_size);
+  MPI_Comm_free(&node);
+}
 
 //------------------
 // run_solver_tests
@@ -4192,6 +4548,7 @@ void run_solver_tests()
 
   test_bookkeeping(meshes);
   test_release_failure(meshes);
+  test_placement();
   test_dispatch(meshes);
 
   for (BackendUnderTest& b : backends) {
@@ -4315,15 +4672,41 @@ int MPI_Barrier(MPI_Comm comm)
   return PMPI_Barrier(comm);
 }
 
+int MPI_Allgather(const void* sendbuf, int sendcount, MPI_Datatype sendtype, void* recvbuf, int recvcount, MPI_Datatype recvtype,
+    MPI_Comm comm)
+{
+  fsils_dev_test::note_mpi_call("MPI_Allgather", sendcount, sendtype, MPI_OP_NULL, -1, -1, comm);
+  return PMPI_Allgather(sendbuf, sendcount, sendtype, recvbuf, recvcount, recvtype, comm);
+}
+
+int MPI_Allgatherv(const void* sendbuf, int sendcount, MPI_Datatype sendtype, void* recvbuf, const int recvcounts[], const int displs[],
+    MPI_Datatype recvtype, MPI_Comm comm)
+{
+  fsils_dev_test::note_mpi_call("MPI_Allgatherv", sendcount, sendtype, MPI_OP_NULL, -1, -1, comm);
+  return PMPI_Allgatherv(sendbuf, sendcount, sendtype, recvbuf, recvcounts, displs, recvtype, comm);
+}
+
+int MPI_Gather(const void* sendbuf, int sendcount, MPI_Datatype sendtype, void* recvbuf, int recvcount, MPI_Datatype recvtype, int root,
+    MPI_Comm comm)
+{
+  fsils_dev_test::note_mpi_call("MPI_Gather", sendcount, sendtype, MPI_OP_NULL, root, -1, comm);
+  return PMPI_Gather(sendbuf, sendcount, sendtype, recvbuf, recvcount, recvtype, root, comm);
+}
+
+// The communicator this call makes is the one a record names node_comm,
+// until it is freed.
 int MPI_Comm_split_type(MPI_Comm comm, int split_type, int key, MPI_Info info, MPI_Comm* newcomm)
 {
   fsils_dev_test::note_mpi_call("MPI_Comm_split_type", 0, MPI_DATATYPE_NULL, MPI_OP_NULL, -1, -1, comm);
-  return PMPI_Comm_split_type(comm, split_type, key, info, newcomm);
+  const int result = PMPI_Comm_split_type(comm, split_type, key, info, newcomm);
+  fsils_dev_test::note_split(*newcomm);
+  return result;
 }
 
 int MPI_Comm_free(MPI_Comm* comm)
 {
-  fsils_dev_test::note_mpi_call("MPI_Comm_free", 0, MPI_DATATYPE_NULL, MPI_OP_NULL, -1, -1, MPI_COMM_NULL);
+  fsils_dev_test::note_mpi_call("MPI_Comm_free", 0, MPI_DATATYPE_NULL, MPI_OP_NULL, -1, -1, *comm);
+  fsils_dev_test::note_free(*comm);
   return PMPI_Comm_free(comm);
 }
 

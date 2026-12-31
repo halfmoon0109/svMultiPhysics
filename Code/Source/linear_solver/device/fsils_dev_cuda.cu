@@ -25,6 +25,8 @@
 
 #include <cuda_runtime.h>
 
+#include <cstring>
+
 namespace fsils_dev {
 
 //------------
@@ -32,22 +34,42 @@ namespace fsils_dev {
 //------------
 // Every call into CUDA goes through here: a failure names the operation
 // of the interface, the call and the line where it was checked (the line
-// of the call itself, except in free()). 'hint' is added unless the
-// device simply has no memory left, which no earlier launch explains.
+// of the call itself, except in alloc() and free()). 'hint' is added
+// unless the device simply has no memory left, which no earlier launch
+// explains; 'note' is added in any case.
 //
-static void cuda_check(const cudaError_t err, const char* call, const int line, const char* what, const char* hint)
+static void cuda_check(const cudaError_t err, const char* call, const int line, const char* what, const char* hint,
+    const char* note = "")
 {
   if (err != cudaSuccess) {
     // The runtime also keeps a failed call as its 'last error'. Forget it,
     // or the check after the next launch would report this failure again.
     cudaGetLastError();
     throw std::runtime_error(std::string("[fsils_dev cuda] ") + what + ": " + call + " failed at fsils_dev_cuda.cu:"
-        + std::to_string(line) + ": " + cudaGetErrorName(err) + ", " + cudaGetErrorString(err)
+        + std::to_string(line) + ": " + cudaGetErrorName(err) + ", " + cudaGetErrorString(err) + note
         + (err == cudaErrorMemoryAllocation ? "" : hint));
   }
 }
 
 #define CUDA_OK(call, what) cuda_check((call), #call, __LINE__, (what), hint_)
+
+// The compute capabilities the kernels of this file are built for, as the
+// build was given them (the CMake file passes CMAKE_CUDA_ARCHITECTURES).
+#ifndef FSILS_DEV_CUDA_ARCHS
+#define FSILS_DEV_CUDA_ARCHS "the build did not record"
+#endif
+
+//-----------------
+// device_identity
+//-----------------
+// cuda_device_identity() of the device that has these properties.
+//
+static std::string device_identity(const cudaDeviceProp& prop)
+{
+  unsigned char uuid[16];
+  std::memcpy(uuid, prop.uuid.bytes, sizeof(uuid));
+  return cuda_device_identity(prop.pciDomainID, prop.pciBusID, prop.pciDeviceID, uuid);
+}
 
 //------------
 // for_kernel
@@ -98,18 +120,32 @@ class CudaRuntime
       const int id = select_device(options, ndev);
       const std::string what = cuda_init_context(id, ndev, options);
       CUDA_OK(cudaSetDevice(id), what.c_str());
+      // The device the runtime now works on is asked of the runtime: the
+      // lines below describe that one.
+      int current = -1;
+      CUDA_OK(cudaGetDevice(&current), what.c_str());
+      if (current != id) {
+        throw std::runtime_error("[fsils_dev cuda] " + what + ": after cudaSetDevice(" + std::to_string(id)
+            + ") the CUDA runtime works on device " + std::to_string(current));
+      }
       cudaDeviceProp prop;
-      CUDA_OK(cudaGetDeviceProperties(&prop, id), what.c_str());
+      CUDA_OK(cudaGetDeviceProperties(&prop, current), what.c_str());
       size_t freeBytes = 0, totalBytes = 0;
       CUDA_OK(cudaMemGetInfo(&freeBytes, &totalBytes), what.c_str());
-      describe_ = cuda_device_line(id, ndev, prop.name, prop.major, prop.minor, freeBytes, totalBytes, options);
+      id_ = current;
+      ndev_ = ndev;
+      model_ = prop.name;
+      device_ = device_identity(prop);
+      describe_ = cuda_device_line(current, ndev, prop.name, prop.major, prop.minor, device_, freeBytes, totalBytes, options);
       // One launch over no entries. The kernels of this file are built for
       // the compute capabilities given to the build (CMAKE_CUDA_ARCHITECTURES);
       // if this device can load none of them, that is found here, with the
-      // device named, and not at the first launch of a solve.
+      // device and the capabilities named, and not at the first launch of a
+      // solve.
+      const std::string kernels = cuda_kernels_context(current, ndev, prop.name, prop.major, prop.minor, FSILS_DEV_CUDA_ARCHS, options);
       for_kernel<<<1, BLOCK_THREADS>>>(static_cast<size_t>(0), Copy{nullptr, nullptr});
-      CUDA_OK(cudaGetLastError(), what.c_str());
-      CUDA_OK(cudaDeviceSynchronize(), what.c_str());
+      CUDA_OK(cudaGetLastError(), kernels.c_str());
+      CUDA_OK(cudaDeviceSynchronize(), kernels.c_str());
       // A fault inside a kernel surfaces at whatever call comes next, unless the back end waits after every launch.
       hint_ = options.sync ? "" : " (if a kernel faulted earlier, this call only reports it: Options::sync, which"
           " SV_FSILS_DEVICE_SYNC=1 sets, makes the back end wait after every launch and so names the one that failed)";
@@ -125,11 +161,24 @@ class CudaRuntime
       return describe_;
     }
 
-    // On a device the handle is the address.
+    std::string device() const
+    {
+      return device_;
+    }
+
+    // On a device the handle is the address. A device that refuses says in
+    // its error only that it did: how much was asked of which device, and
+    // what that device had left for all its processes, is added here.
     DevBlock alloc(const size_t bytes, const char* what)
     {
       DevBlock block;
-      CUDA_OK(cudaMalloc(&block.addr, bytes), what);
+      const cudaError_t err = cudaMalloc(&block.addr, bytes);
+      if (err != cudaSuccess) {
+        size_t freeBytes = 0, totalBytes = 0;
+        const bool known = (cudaMemGetInfo(&freeBytes, &totalBytes) == cudaSuccess);
+        const std::string note = cuda_alloc_note(bytes, id_, ndev_, model_, device_, known, freeBytes, totalBytes);
+        cuda_check(err, "cudaMalloc(&block.addr, bytes)", __LINE__, what, hint_, note.c_str());
+      }
       block.handle = block.addr;
       return block;
     }
@@ -190,6 +239,10 @@ class CudaRuntime
 
   private:
     std::string describe_;
+    std::string device_;
+    std::string model_;
+    int id_ = -1;
+    int ndev_ = 0;
     const char* hint_ = "";
 };
 
@@ -200,6 +253,25 @@ class CudaRuntime
 Backend* make_cuda_backend(const Options& options)
 {
   return new BackendImpl<CudaRuntime>(options);
+}
+
+//----------------------
+// cuda_visible_devices
+//----------------------
+// The properties of a device are asked without making it the current one.
+//
+std::string cuda_visible_devices()
+{
+  const char* const what = "the CUDA devices this process can see cannot be listed";
+  int ndev = 0;
+  cuda_check(cudaGetDeviceCount(&ndev), "cudaGetDeviceCount(&ndev)", __LINE__, what, "");
+  std::string seen;
+  for (int id = 0; id < ndev; id++) {
+    cudaDeviceProp prop;
+    cuda_check(cudaGetDeviceProperties(&prop, id), "cudaGetDeviceProperties(&prop, id)", __LINE__, what, "");
+    seen += device_identity(prop) + "\n";
+  }
+  return seen;
 }
 
 };

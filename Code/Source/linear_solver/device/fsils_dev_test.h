@@ -42,13 +42,25 @@ extern Args args;
 extern int rank;
 extern int size;
 
-// The place of this process among the processes of its node and their
-// number, as the solver layer asks MPI for them: a CUDA back end spreads
-// the processes of a node over its devices by them. Part 1 hands them to
-// the CUDA back end it makes, so that a process uses the same device in
-// both parts and the processes of a run do not all use device 0.
+// The place of this process among the processes of its node that see the
+// same CUDA devices (with --backend host: among all of its node) and their
+// number, found as the solver layer finds them: a CUDA back end spreads
+// the processes over the devices by them. Part 1 hands them to the CUDA
+// back end it makes, so that a process uses the same device in both parts
+// and the processes of a run do not all use device 0. node_size is the
+// number of all processes of the node.
 extern int local_rank;
 extern int local_size;
+extern int node_size;
+
+// Finds the three numbers above. A collective routine, called once by
+// main() before either part runs. It lies with part 2
+// (fsils_dev_test_solver.cpp), the only part that uses the solver layer,
+// because it calls the routine of the solver layer that places the
+// processes of the solver; a build of part 1 alone
+// (tests/fsils_dev/mutate_device_layer.py) gives an empty one, which
+// leaves the numbers as they are for the one process it runs on.
+void find_place();
 
 // The seed of some test data, changed by --seed N: with N = 0 it is 'seed'
 // itself, with every other N another number. What a check expects must

@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <math.h>
 #include <set>
@@ -294,8 +295,10 @@ System::System(Backend& be, const FSILS_lhsType& lhs, const int dof, Profile& pr
 System::~System()
 {
   // A destructor does not throw: the error is said, by the process it
-  // happened on, and nothing else is done about it. Where there is not
-  // even the memory to put that line together, nothing is said.
+  // happened on, and nothing else is done about it. Where there is not the
+  // memory to put that line together, or the error is none that has a text,
+  // a line that needs neither is written in its place: nothing was written
+  // before, since say_stderr() does not throw.
   try {
     try {
       release();
@@ -303,6 +306,8 @@ System::~System()
       say_stderr("[fsils_dev] " + process_name() + ": " + e.what() + " (while a device copy of an FSILS matrix was destroyed)");
     }
   } catch (...) {
+    std::fputs("[fsils_dev] an error while a device copy of an FSILS matrix was destroyed (no memory, or no text, to say which)\n", stderr);
+    std::fflush(stderr);
   }
 }
 
@@ -994,6 +999,7 @@ struct State
   MPI_Comm comm = MPI_COMM_NULL;
   int task = 0;
   int nTasks = 1;
+  std::string devices;  // on process 0: devices_of_processes()
   long nGmres = 0;
   long nCg = 0;
   long nCpu = 0;
@@ -1004,6 +1010,20 @@ struct State
 // solver is taken down while the program exits, when MPI and the runtime
 // of the device may already be gone. The memory goes with the process.
 State& g_state = *new State;
+
+//-----------
+// node_name
+//-----------
+// The node this process runs on, as MPI names it.
+//
+std::string node_name()
+{
+  int length = 0;
+  char node[MPI_MAX_PROCESSOR_NAME + 1];
+  MPI_Get_processor_name(node, &length);
+  node[length] = '\0';
+  return node;
+}
 
 //--------------
 // process_name
@@ -1018,13 +1038,10 @@ std::string process_name()
   if (!initialized || finalized) {
     return "a process outside MPI";
   }
-  int rank = 0, size = 1, length = 0;
-  char node[MPI_MAX_PROCESSOR_NAME + 1];
+  int rank = 0, size = 1;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);
-  MPI_Get_processor_name(node, &length);
-  node[length] = '\0';
-  return "rank " + std::to_string(rank) + " of " + std::to_string(size) + " on " + node;
+  return "rank " + std::to_string(rank) + " of " + std::to_string(size) + " on " + node_name();
 }
 
 //---------
@@ -1193,17 +1210,32 @@ void start(State& st, const FSILS_lhsType& lhs)
   if (st.solver) {
     return;
   }
+  const bool cuda = (st.config.device == Config::cuda);
   Options options;
   options.device_id = st.config.deviceId;
   options.grid_reduce = st.config.grid;
   options.sync = st.config.sync || st.config.profile;
+  // The place of this process among those of its node that see the same
+  // CUDA devices: a batch system may give every process, or every few, a
+  // part of the devices of the node. A process that cannot list its devices
+  // (none can be seen, or the program has no CUDA back end) is placed among
+  // those of its node that cannot either; what is wrong is said below,
+  // where its back end is made.
+  std::string seen;
+  if (cuda) {
+    try {
+      seen = cuda_visible_devices();
+    } catch (const std::exception&) {
+    }
+  }
   MPI_Comm node;
   MPI_Comm_split_type(lhs.commu.comm, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &node);
-  MPI_Comm_rank(node, &options.local_rank);
-  MPI_Comm_size(node, &options.local_size);
+  MPI_Comm_size(node, &options.node_size);
+  place_among_same(node, seen, options.local_rank, options.local_size);
   MPI_Comm_free(&node);
 
-  st.backend.reset((st.config.device == Config::cuda) ? make_cuda_backend(options) : make_host_backend(options));
+  st.backend.reset(cuda ? make_cuda_backend(options) : make_host_backend(options));
+  st.devices = devices_of_processes(lhs.commu.comm, node_name(), st.backend->device());
 
   SolverOptions solverOptions;
   solverOptions.orth = st.config.orth;
@@ -1213,18 +1245,130 @@ void start(State& st, const FSILS_lhsType& lhs)
   st.task = lhs.commu.task;
   st.nTasks = lhs.commu.nTasks;
 
-  // One line when the first solve has its data on the device.
+  // One line when the first solve has its data on the device, and after it
+  // the devices of all processes, if they have any.
   if (st.task == 0) {
     Backend* backend = st.backend.get();
     const bool mgs = (st.config.orth == Orthogonalisation::mgs);
     const int nTasks = st.nTasks;
-    st.solver->after_setup = [backend, mgs, nTasks] {
-      std::printf("[fsils_dev] GMRES and CG of FSILS run on a device. Process 0 of %d: %s; orthogonalisation %s\n", nTasks,
-          backend->describe().c_str(), mgs ? "mgs" : "cgs2");
+    const std::string devices = st.devices;
+    st.solver->after_setup = [backend, mgs, nTasks, devices] {
+      std::printf("[fsils_dev] GMRES and CG of FSILS run on a device. Process 0 of %d: %s; orthogonalisation %s\n%s", nTasks,
+          backend->describe().c_str(), mgs ? "mgs" : "cgs2", devices.c_str());
       std::fflush(stdout);
     };
   }
 }
+
+};
+
+//------------------
+// place_among_same
+//------------------
+// The keys themselves are compared, not a digest of them: first every
+// process learns the lengths of all keys, then their characters.
+//
+void place_among_same(const MPI_Comm comm, const std::string& key, int& rank, int& size)
+{
+  int me = 0, n = 1;
+  MPI_Comm_rank(comm, &me);
+  MPI_Comm_size(comm, &n);
+  int mine = static_cast<int>(key.size());
+  std::vector<int> lengths(static_cast<size_t>(n)), starts(static_cast<size_t>(n));
+  MPI_Allgather(&mine, 1, MPI_INT, lengths.data(), 1, MPI_INT, comm);
+  int total = 0;
+  for (int p = 0; p < n; p++) {
+    starts[static_cast<size_t>(p)] = total;
+    total += lengths[static_cast<size_t>(p)];
+  }
+  std::vector<char> keys(static_cast<size_t>(total) + 1);
+  MPI_Allgatherv(key.data(), mine, MPI_CHAR, keys.data(), lengths.data(), starts.data(), MPI_CHAR, comm);
+  rank = 0;
+  size = 0;
+  for (int p = 0; p < n; p++) {
+    if (lengths[static_cast<size_t>(p)] == mine
+        && std::memcmp(&keys[static_cast<size_t>(starts[static_cast<size_t>(p)])], key.data(), key.size()) == 0) {
+      rank += (p < me) ? 1 : 0;
+      size++;
+    }
+  }
+}
+
+//----------------------
+// devices_of_processes
+//----------------------
+//
+std::string devices_of_processes(const MPI_Comm comm, const std::string& node, const std::string& device)
+{
+  enum { nodeChars = MPI_MAX_PROCESSOR_NAME + 1, deviceChars = 96, record = nodeChars + deviceChars };
+  int me = 0, n = 1;
+  MPI_Comm_rank(comm, &me);
+  MPI_Comm_size(comm, &n);
+  char mine[record];
+  std::memset(mine, 0, sizeof(mine));
+  std::snprintf(mine, nodeChars, "%s", node.c_str());
+  std::snprintf(mine + nodeChars, deviceChars, "%s", device.c_str());
+  std::vector<char> all((me == 0) ? static_cast<size_t>(record) * static_cast<size_t>(n) : 1);
+  MPI_Gather(mine, record, MPI_CHAR, all.data(), record, MPI_CHAR, 0, comm);
+  if (me != 0) {
+    return "";
+  }
+
+  // Nodes in the order of their first process, and so the devices of a node.
+  std::vector<std::string> nodes;
+  std::vector<std::vector<std::string>> devices;
+  std::vector<std::vector<std::vector<int>>> ranks;
+  bool any = false;
+  for (int p = 0; p < n; p++) {
+    const std::string itsNode = &all[static_cast<size_t>(record) * static_cast<size_t>(p)];
+    const std::string itsDevice = &all[static_cast<size_t>(record) * static_cast<size_t>(p) + nodeChars];
+    any = any || !itsDevice.empty();
+    size_t a = 0;
+    while (a < nodes.size() && nodes[a] != itsNode) {
+      a++;
+    }
+    if (a == nodes.size()) {
+      nodes.push_back(itsNode);
+      devices.emplace_back();
+      ranks.emplace_back();
+    }
+    size_t d = 0;
+    while (d < devices[a].size() && devices[a][d] != itsDevice) {
+      d++;
+    }
+    if (d == devices[a].size()) {
+      devices[a].push_back(itsDevice);
+      ranks[a].emplace_back();
+    }
+    ranks[a][d].push_back(p);
+  }
+  if (!any) {
+    return "";
+  }
+  std::string text;
+  for (size_t a = 0; a < nodes.size(); a++) {
+    text += "[fsils_dev] On " + nodes[a] + ": ";
+    for (size_t d = 0; d < devices[a].size(); d++) {
+      // The ranks of a device ascend: runs of them are written as first-last.
+      const std::vector<int>& r = ranks[a][d];
+      std::string list;
+      for (size_t k = 0; k < r.size(); k++) {
+        size_t last = k;
+        while (last + 1 < r.size() && r[last + 1] == r[last] + 1) {
+          last++;
+        }
+        list += (list.empty() ? "" : ", ") + std::to_string(r[k]) + ((last > k) ? "-" + std::to_string(r[last]) : "");
+        k = last;
+      }
+      text += std::string((d > 0) ? "; " : "") + (devices[a][d].empty() ? "no device" : "device " + devices[a][d]) + " for process"
+          + ((r.size() > 1) ? "es " : " ") + list;
+    }
+    text += "\n";
+  }
+  return text;
+}
+
+namespace {
 
 //--------
 // on_cpu

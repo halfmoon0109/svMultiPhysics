@@ -28,10 +28,10 @@ fsils_dev_kernels.h                 루프 본문(함수 객체). 두 런타임�
 
 fsils_dev_test.{h,cpp}              MPI 시험 프로그램의 뼈대(검사 집계, 옵션)
 fsils_dev_test_backend.cpp          1부: Backend의 연산 하나하나 (약 5,200줄)
-fsils_dev_test_solver.cpp           2부: 솔버 계층과 FSILS 연결부 (약 4,000줄)
+fsils_dev_test_solver.cpp           2부: 솔버 계층과 FSILS 연결부 (약 4,700줄)
 tests/fsils_dev/
-   mutate_device_layer.py           장치 계층에 결함을 하나씩 넣고 1부가 잡는지 본다 (262개)
-   mutate_solver.py                 솔버 계층과 연결부에 결함을 하나씩 넣고 2부가 잡는지 본다 (236개)
+   mutate_device_layer.py           장치 계층에 결함을 하나씩 넣고 1부가 잡는지 본다 (279개)
+   mutate_solver.py                 솔버 계층과 연결부에 결함을 하나씩 넣고 2부가 잡는지 본다 (271개)
    compare_runs.py                  실제 솔버를 기준 실행 파일과 비교한다
    reencode_cases.py                이 컨테이너의 VTK가 못 읽는 메시 형식을 값 그대로 다시 쓴다
 ```
@@ -44,6 +44,7 @@ tests/fsils_dev/
 - **GMRES 직교화**는 두 가지다. `mgs`는 FSILS와 같은 순서(수정 Gram-Schmidt)이고, `cgs2`(기본)는 고전 Gram-Schmidt를 두 번 적용해 Krylov 벡터당 실행 횟수가 차원과 무관하게 일정하다.
 - **장치 복사본**: 행렬 구조와 교환 목록은 lhs와 노드당 미지수 수의 조합마다 한 번 보내고(FSI와 메시 방정식을 함께 풀면 두 번이다. 종료 줄의 `sent N time(s)`가 이 수다), 행렬 값과 결합 경계면 값은 풀이마다 보낸다. `fsils_lhs_create`와 `fsils_lhs_free`가 복사본을 버리게 한다.
 - **적용 범위**: GMRES와 CG, 노드당 미지수 3 또는 4. 그 밖은 CPU 솔버가 풀고 프로세스 0이 이유를 한 번 출력한다: NS와 BICGS 솔버, 미지수가 3이나 4가 아닌 경우, Krylov 차원이 1보다 작은 GMRES, 장치에 올릴 수 없는 결합 경계면(한 노드를 두 면이 갱신, 한 면이 같은 노드를 두 번 가짐, 면마다 성분 수가 다름, 성분이 없는 면, 배열 크기가 FSILS가 만드는 것과 다름). 면 문제는 모든 프로세스가 `MPI_Allreduce(MAX)` 한 번으로 같은 결정을 내린다.
+- **장치 고르기**(CUDA): 프로세스는 자기가 볼 수 있는 장치 목록(`cuda_visible_devices()`: 장치마다 PCI 주소와 UUID 한 줄)을 같은 노드의 프로세스들과 주고받아(`place_among_same`), **같은 목록을 보는 프로세스들끼리** 순번을 매기고 그 장치들에 블록으로 나눠 간다(`순번 × 장치 수 ÷ 그 프로세스 수`). 배치 시스템이 프로세스마다, 또는 몇 개씩 묶어 장치 일부만 보여 줘도(`CUDA_VISIBLE_DEVICES`) 장치가 남거나 몰리지 않게 하려는 것이다. 노드의 모든 프로세스로 순번을 매기던 이전 방식은 프로세스 4개가 장치를 둘씩 나눠 볼 때 장치 0·0·3·3을 썼다(모형 실측). `cudaSetDevice` 뒤에 `cudaGetDevice`로 런타임이 실제로 그 장치에 있는지 확인한다. 한계: 같은 장치들을 다른 순서로 보거나, 겹치지만 다른 집합을 보는 프로세스들은 서로 다른 묶음이 되어 한 장치에 더 몰릴 수 있다. PCI 주소와 UUID가 같은 장치들(가상화·MIG 환경에서 그럴 수 있다고 들었으나 확인하지 못했다)은 구별하지 못한다. 실제 GPU에서 돌려 본 적이 없다.
 - **오류**: 장치 계층의 오류문은 `[fsils_dev <백엔드>] <연산>: `으로 시작하고, 솔버 계층이 `[fsils_dev] rank R of N on <노드>: `를 앞에 붙여 stderr에 쓴 뒤 다시 던진다. 그 줄은 쓰기 호출 한 번으로 나가므로 여러 프로세스가 함께 실패해도 줄이 서로 섞이지 않는다(줄과 줄 끝을 합칠 메모리가 없을 때만 두 번에 나눠 쓴다). 자기 스위치를 읽지 못한 프로세스는 다른 프로세스와 스위치를 비교하기 전에 그 줄을 쓴다: 다른 프로세스가 먼저 끝나 런처가 전체를 중단시켜도 이유가 적힌 줄은 이미 쓰여 있다. 장치 복사본의 소멸자는 예외를 내보내지 않는다(해제 실패는 한 줄로 알리고, 그 줄을 만들 메모리조차 없으면 아무 말도 하지 않는다). 선형계 자체의 오류(0 노름)는 CPU 솔버와 같은 글로 던진다.
 
 ## 3. 환경변수
@@ -54,7 +55,7 @@ tests/fsils_dev/
 | `SV_FSILS_DEVICE_ORTH` | `cgs2`(기본), `mgs` | GMRES 직교화 |
 | `SV_FSILS_DEVICE_REDUCE` | `serial`, `grid` | 호스트 백엔드의 합산 순서. `host`의 기본은 `serial`, `cuda`는 `grid`만 가능 |
 | `SV_FSILS_DEVICE_SYNC` | `1` | 실행마다 장치를 기다린다. 커널 오류가 난 자리에서 보고된다 |
-| `SV_FSILS_DEVICE_ID` | 정수 | 이 프로세스가 쓸 CUDA 장치(보통 모든 프로세스에 같은 값). 없으면 노드 안 순번으로 나눠 쓴다 |
+| `SV_FSILS_DEVICE_ID` | 정수 | 이 프로세스가 쓸 CUDA 장치(보통 모든 프로세스에 같은 값). 없으면 같은 노드에서 같은 장치들을 보는 프로세스끼리 순번을 매겨 그 장치들에 나눠 쓴다 |
 | `SV_FSILS_DEVICE_PROFILE` | `1` | 종료 때 연산 종류별 호출 수와 시간을 출력한다 (SYNC 포함) |
 
 모르는 값, 들어줄 수 없는 조합(CUDA 없이 빌드했는데 `cuda`, `cuda`인데 `serial` 등)은 오류로 끝난다. 단, `SV_FSILS_DEVICE`가 없거나 `off`이면 나머지 다섯 변수는 읽지 않는다: 값이 틀려도 오류가 없고 `[fsils_dev]` 줄도 나오지 않는다.
@@ -63,11 +64,12 @@ tests/fsils_dev/
 
 로그에 나오는 줄:
 
-- 첫 장치 풀이 때: `[fsils_dev] GMRES and CG of FSILS run on a device. Process 0 of N: ...`
+- 첫 장치 풀이 때: `[fsils_dev] GMRES and CG of FSILS run on a device. Process 0 of N: <백엔드 줄>; orthogonalisation mgs|cgs2`. CUDA 백엔드 줄은 `CUDA device I of N (<모델>, compute capability M.m, <PCI 주소> UUID <식별자>), <빈 메모리> of <전체> free at start, local rank r of m among the processes of the node that see the same devices (k on the node)[, waiting after every launch]; device memory in use: ...`이다.
+- CUDA 백엔드에서는 그 바로 뒤에 노드마다 한 줄: `[fsils_dev] On <노드>: device <PCI 주소> UUID <식별자> for process(es) <순위>; device ...`. 어느 프로세스가 어느 GPU를 쓰는지 프로세스 0이 모아서 낸다(이어진 순위는 `0-1, 3`처럼 묶는다). 호스트 백엔드는 장치가 없어 이 줄을 내지 않는다. PCI 주소는 `nvidia-smi`의 bus id와 같은 꼴(`00000000:01:00.0`)로, UUID는 `GPU-` 없이 소문자로 적는다. 이 꼴은 기억에 따른 것이고 실제 GPU의 `nvidia-smi` 출력과 맞춰 본 적이 없다.
 - 종료 때: `[fsils_dev] N solve(s) on the device (N GMRES, N CG), N left to the CPU solver; ...`
 - CPU로 넘긴 풀이: `[fsils_dev] not on the device: <이유>. Such solves use the CPU solver of FSILS (said once).`
 
-장치 경로가 FSILS와 다르게 하는 MPI 호출은 다섯 곳이다(시험 프로그램 2부가 호출 순서를 기록해 비교한다): 첫 풀이의 스위치 비교(`MPI_Allreduce`, `MPI_INT` 12개, `MPI_MIN`. 장치를 끈 실행에도 있다), 시작할 때 노드 안 순번을 얻는 `MPI_Comm_split_type`과 `MPI_Comm_free`, 결합 경계면이 있는 GMRES 풀이의 면 문제 합의(`MPI_Allreduce`, `MPI_INT` 1개, `MPI_MAX`), `cgs2`의 묶음 내적(벡터마다가 아니라 묶음마다 `MPI_Allreduce` 한 번), `SV_FSILS_DEVICE_PROFILE=1`일 때 종료 요약의 `MPI_Reduce`.
+장치 경로가 FSILS와 다르게 하는 MPI 호출은 여섯 곳이다(시험 프로그램 2부가 호출 순서를 기록해 비교한다): 첫 풀이의 스위치 비교(`MPI_Allreduce`, `MPI_INT` 12개, `MPI_MIN`. 장치를 끈 실행에도 있다), 시작할 때 노드 안 순번을 얻는 네 호출(`MPI_Comm_split_type`, 노드 통신자에서 장치 목록의 길이를 모으는 `MPI_Allgather`(`MPI_INT` 1개)와 글자를 모으는 `MPI_Allgatherv`(`MPI_CHAR`), `MPI_Comm_free`), 프로세스 0이 모든 프로세스의 노드 이름과 장치를 받는 `MPI_Gather`(프로세스마다 `MPI_CHAR` `MPI_MAX_PROCESSOR_NAME + 97`개. 호스트 백엔드에서도 한다), 결합 경계면이 있는 GMRES 풀이의 면 문제 합의(`MPI_Allreduce`, `MPI_INT` 1개, `MPI_MAX`), `cgs2`의 묶음 내적(벡터마다가 아니라 묶음마다 `MPI_Allreduce` 한 번), `SV_FSILS_DEVICE_PROFILE=1`일 때 종료 요약의 `MPI_Reduce`.
 
 ## 4. 빌드와 시험
 
@@ -108,9 +110,9 @@ mpirun -np 4 build/svMultiPhysics-build/bin/fsils_dev_test
 
 - 옵션: `--backend host|cuda`(기본 `host`), `--only backend|solver`, `--verbose`(검사마다 한 줄), `--seed N`(같은 검사를 다른 무작위 데이터로 돌린다. 0이 옵션 없는 실행의 데이터이고, 마지막 줄에 `seed N`이 찍힌다), `--fail-rank R`(그 프로세스에서 일부러 오류를 내 끝나는 모양을 본다).
 - 출력: 실패한 검사마다 `FAIL [rank R] ...` 한 줄, 끝에 `N checks passed, N failed, N not run (...)`. 종료 코드는 실패가 없으면 0이다. 1부는 기준 루프와의 비교가 비트까지 같았던 횟수도 한 줄로 낸다: `[rank R] part 1: N of M comparisons with the reference were exact to the last bit`. 호스트 백엔드에서는 비트가 다르면 FAIL이지만, `--backend cuda`에서는 상대 1e-13까지 허용하므로 GPU 결과가 비트까지 같은지는 이 줄의 N = M으로 본다.
-- `--backend cuda`에서는 시험이 직접 만드는 백엔드도 솔버가 그 프로세스에 줄 장치(노드 안 순번 × 장치 수 ÷ 노드의 프로세스 수)를 쓰고, 프로세스마다 `[rank R] part 1 runs on: CUDA device d of n (<모델>, compute capability M.m), <빈 메모리> of <전체> free at start, local rank r of m; device memory in use: ...` 줄을 낸다.
+- `--backend cuda`에서는 시험이 직접 만드는 백엔드도 솔버가 그 프로세스에 줄 장치를 쓴다(순번을 솔버 계층의 `place_among_same`으로 얻는다: 같은 장치들을 보는 프로세스끼리의 순번 × 장치 수 ÷ 그 프로세스 수). 프로세스마다 `[rank R] part 1 runs on: CUDA device d of n (<모델>, compute capability M.m, <PCI 주소> UUID <식별자>), <빈 메모리> of <전체> free at start, local rank r of m among the processes of the node that see the same devices (k on the node); device memory in use: ...` 줄을 낸다.
 - 프로세스 3개 이상에서는 2부가 연산 비교는 모든 메시에서 하고 풀이는 짧은 목록만 돌린다(전체 목록은 1, 2프로세스에서).
-- 2부는 MPI 함수 10개를 프로그램 안에서 다시 정의해 호출을 기록한다(PMPI). MPI-3의 `const` 서명과 프로파일링 인터페이스가 있는 MPI가 필요하다. `operator new`도 다시 정의한다(k번째 할당을 실패시키는 시험용. 평소에는 `malloc`으로 바로 간다).
+- 2부는 MPI 함수 13개를 프로그램 안에서 다시 정의해 호출을 기록한다(PMPI). MPI-3의 `const` 서명과 프로파일링 인터페이스가 있는 MPI가 필요하다. `operator new`도 다시 정의한다(k번째 할당을 실패시키는 시험용. 평소에는 `malloc`으로 바로 간다).
 
 결함 주입(시험이 결함을 잡는지 재는 도구. 소스의 사본에만 쓴다):
 
@@ -441,3 +443,34 @@ FMA를 세는 명령(목적 4.1절 5번)을 AArch64 목적 파일로 확인했�
 - 그 전 상태(`6ebf844`, 228개)에서는 번호 범위를 하나 어긋나게 줘서 마지막 항목(`lhs.cpp: fsils_lhs_create keeps the device copy`)을 빼고 227개를 돌렸고 227개를 잡았다. 빠진 항목은 위의 236개 실행에 들어 있고 잡혔다(검사 8개 실패).
 
 실제 솔버 비교(6.3절과 같은 케이스 4개 × 프로세스 1, 2, 4개 × 설정 6가지 = 72회, 새 실행 파일은 `301fa13`): 72회 모두 종료 코드 0이다. 끔과 `host`+`mgs`+`serial`은 12회씩 모두 `IDENTICAL`이고, 나머지 세 설정의 숫자(필드 최대 차이의 범위, 선형 반복 합계의 차이)는 6.3절의 표와 전부 같다. 장치 설정의 풀이는 모두 장치 경로로 갔고(실행마다 58, 61 또는 62회, CPU 0회) 반복 한계에 닿은 행은 없다.
+
+### 6.13 네 번째 검토 뒤의 재확인 (실측, 2026-12-31)
+
+**이 절의 "모형"**은 CUDA 런타임 대역이다. `libcudart` 자리에 링크해, nvcc가 만든 `fsils_dev_cuda.cu` 목적 파일의 호스트 쪽 코드(`CudaRuntime`, `BackendImpl<CudaRuntime>`, 커널 실행 스텁)를 GPU 없는 기계에서 돌게 하는 C++ 파일 하나다. 커널 본문은 호스트용으로 컴파일한 같은 함수 객체를 CPU에서 실행하고, 장치 메모리는 호스트 코드가 건드리면 죽는 별도 주소 범위에 둔다. 검토 에이전트가 만든 것에 `cudaGetDevice`, 장치마다 다른 PCI 주소와 UUID, 프로세스마다 보이는 장치 집합(`CUDA_VISIBLE_DEVICES`를 흉내)을 더했다. **GPU가 아니다.** 장치의 산술, 드라이버, 실제 메모리 한도, 커널 이미지 적재에 대해서는 아무것도 말해 주지 않고, 프로세스마다 자기 장치 메모리만 흉내 낸다(한 GPU를 여러 프로세스가 나눠 쓰는 상황은 없다). 저장소에는 넣지 않았다: 실제 런타임과 다르게 행동할 수 있는 코드를 시험 수단으로 굳히지 않으려는 것이다. 결과는 아래처럼 "모형"이라고 표시해 적는다.
+
+장치 고르기(모형, 장치 4개인 노드 하나, `fsils_dev_test --backend cuda`, 대역이 프로세스마다 세는 `cudaSetDevice` 호출로 확인):
+
+| 프로세스 | 프로세스가 보는 장치 | 쓰인 장치 (순위 순) | 검사 |
+|---|---|---|---|
+| 1 | 0~3 | 0 | 9,164 통과, 실패 0 |
+| 2 | 모두 0~3 | 0, 2 | 18,585 통과, 실패 0 |
+| 3 | 모두 0~3 | 0, 1, 2 | 18,417 통과, 실패 0 |
+| 4 | 모두 0~3 | 0, 1, 2, 3 | 24,547 통과, 실패 0 |
+| 8 | 모두 0~3 | 0, 0, 1, 1, 2, 2, 3, 3 | 48,832 통과, 실패 0 |
+| 4 | 둘은 0·1, 둘은 2·3 | 0, 1, 2, 3 | 24,547 통과, 실패 0 |
+| 4 | 하나씩 | 0, 1, 2, 3 | 24,547 통과, 실패 0 |
+| 4 | 둘은 0~3, 둘은 2·3 | 0, 2, 2, 3 | 24,547 통과, 실패 0 |
+| 4 | 둘은 0·1, 둘은 2·3, 네 장치의 PCI 주소와 UUID가 같음 | 0, 0, 3, 3 | 24,547 통과, 실패 0 |
+
+- 여섯째 줄이 네 번째 검토가 지적한 경우다. 고치기 전(`5a04523`)의 시험 프로그램을 같은 대역에 링크해 돌리면 0, 0, 3, 3이다(노드의 모든 프로세스로 순번을 매겨서).
+- 마지막 두 줄은 알고 있는 한계다(2절 "장치 고르기").
+- 대역이 센 위반(다른 장치의 블록을 쓰는 실행·복사 등)은 모든 실행에서 0이다.
+
+대역으로 본 오류문(모형):
+
+- `cudaSetDevice` 뒤에 런타임이 다른 장치에 있을 때: `CUDA device 0 of 2 cannot be used (local rank 0 of 2): after cudaSetDevice(0) the CUDA runtime works on device 1`.
+- 첫 커널 실행이 `cudaErrorNoKernelImageForDevice`로 실패할 때: `CUDA device 0 of 2 cannot be used (local rank 0 of 1): it is a <모델> of compute capability 9.0, and the kernels of this program were built for the compute capabilities 90 (CMAKE_CUDA_ARCHITECTURES): cudaGetLastError() failed at ...`. 뒤의 숫자는 빌드가 `fsils_dev_cuda.cu`에 넘긴 `CMAKE_CUDA_ARCHITECTURES`다(`80;90`은 `80,90`, `native`는 CMake가 찾은 값. nvcc로 컴파일한 목적 파일의 문자열로 확인).
+- 장치가 할당을 거절할 때: `matrix_create: cudaMalloc(&block.addr, bytes) failed at ...: cudaErrorMemoryAllocation, ... (24 bytes were asked of CUDA device 0 of 2 (<모델>, <PCI 주소> UUID <식별자>), which had 8.00 GiB of 8.00 GiB free at that moment)`. 빈 메모리를 물을 수 없으면 `..., which could not say how much it had free)`.
+- 보이는 장치가 없을 때: `no CUDA device can be used (local rank 1 of 2): cudaGetDeviceCount(&ndev) failed at ...: cudaErrorNoDevice`. 장치 목록을 읽지 못한 프로세스도 순번 매기기에는 참여하고(목록을 읽지 못한 프로세스끼리 한 묶음), 오류는 백엔드를 만드는 자리에서 난다.
+
+호스트 백엔드로는 볼 수 없는 `start()`의 결함 다섯 가지를 CUDA 빌드의 솔버 계층에 하나씩 넣고 대역에 링크해 2부를 돌렸다(모형, 프로세스 1개와, 장치를 둘씩 나눠 보는 4개): 순번이 보이는 장치와 무관함, 노드의 프로세스 수를 백엔드에 주지 않음, 백엔드를 만들기 전에 장치를 물음, 무엇을 청하든 호스트 백엔드, 장치 줄을 찍지 않음. 다섯 모두 잡혔다(둘째는 4프로세스에서만. 이 검사는 이 실행에서 빠진 것을 보고 더했다: 첫 줄과 요약의 CUDA 장치와 순번을 시험 프로그램 자신의 백엔드와 비교한다). 이 다섯은 `mutate_solver.py`의 목록에 넣지 않았다(호스트 실행으로는 잡을 수 없다).

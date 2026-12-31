@@ -72,6 +72,12 @@ class HostRuntime
           + (grid_ ? "a CUDA grid" : "FSILS") + (reverse_ ? ", threads in descending order" : "");
     }
 
+    // The host back end has no device.
+    std::string device() const
+    {
+      return "";
+    }
+
     DevBlock alloc(const size_t bytes, const char* what)
     {
       DevBlock block;
@@ -177,6 +183,17 @@ Backend* make_cuda_backend(const Options&)
 {
   throw std::runtime_error("[fsils_dev cuda] this program was built without the CUDA back end: configure with "
       "-DSV_USE_CUDA=ON to get it, or use the host back end");
+}
+
+//----------------------
+// cuda_visible_devices
+//----------------------
+// The same in a build without CUDA.
+//
+std::string cuda_visible_devices()
+{
+  make_cuda_backend(Options());
+  return "";
 }
 
 #endif

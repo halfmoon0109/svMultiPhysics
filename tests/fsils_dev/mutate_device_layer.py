@@ -28,7 +28,8 @@ The build is the one of the test program by hand:
     g++    -std=c++17 -O2 -ffp-contract=off -c fsils_dev_host.cpp -o host.o
     mpicxx -std=c++17 -O2 -ffp-contract=off -c fsils_dev_test.cpp -o test.o
     mpicxx -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -c fsils_dev_test_backend.cpp -o test_backend.o
-    mpicxx -std=c++17 -O2 -ffp-contract=off -c stub_solver.cpp -o stub_solver.o   (an empty part 2)
+    mpicxx -std=c++17 -O2 -ffp-contract=off -c stub_solver.cpp -o stub_solver.o   (an empty part 2, and an
+        empty find_place(): the one process of the run is rank 0 of 1 on its node)
     mpicxx test.o test_backend.o stub_solver.o host.o -o test_backend
 
 An object file whose source does not include the changed file is taken from
@@ -67,7 +68,7 @@ UNITS = [
     ('test.o', 'fsils_dev_test.cpp', 'mpicxx', FLAGS),
     ('test_backend.o', 'fsils_dev_test_backend.cpp', 'mpicxx', FLAGS + ' -Wall -Wextra'),
 ]
-STUB = '#include "fsils_dev_test.h"\nnamespace fsils_dev_test { void run_solver_tests() {} }\n'
+STUB = '#include "fsils_dev_test.h"\nnamespace fsils_dev_test { void run_solver_tests() {} void find_place() {} }\n'
 
 # The defects: (what is wrong, file, text in the file, text with the defect).
 MUTATIONS = [
@@ -258,8 +259,8 @@ MUTATIONS = [
      "  if (id < 0) {\n    return \"no CUDA device can be used\" + who;",
      "  if (id <= 0) {\n    return \"no CUDA device can be used\" + who;"),
     ('cuda_device_line prints the total memory as the free memory', B,
-     "format_bytes(freeBytes) + \" of \"",
-     "format_bytes(totalBytes) + \" of \""),
+     "identity + \"), \" + format_bytes(freeBytes) + \" of \"",
+     "identity + \"), \" + format_bytes(totalBytes) + \" of \""),
     ('format_bytes changes the unit one step late', B,
      "while (v >= 1024.0 && u < 4) {",
      "while (v > 1024.0 && u < 4) {"),
@@ -920,6 +921,61 @@ MUTATIONS = [
     ('make_cuda_backend makes a host back end in a build without CUDA', H,
      "  throw std::runtime_error(\"[fsils_dev cuda] this program was built without the CUDA back end: configure with \"\n      \"-DSV_USE_CUDA=ON to get it, or use the host back end\");",
      "  return make_host_backend(Options());"),
+    #
+    # What tells a device from the others, the line of the CUDA back end,
+    # and what is added to the errors of a first launch and of an
+    # allocation that the device refused
+    ('cuda_device_identity writes the bus where the device goes', B,
+     "static_cast<unsigned>(pciBus) & 0xffu, static_cast<unsigned>(pciDevice) & 0xffu,",
+     "static_cast<unsigned>(pciDevice) & 0xffu, static_cast<unsigned>(pciBus) & 0xffu,"),
+    ('cuda_device_identity writes the domain with four digits', B,
+     "\"%08X:%02X:%02X.0 UUID ",
+     "\"%04X:%02X:%02X.0 UUID "),
+    ('cuda_device_identity writes the bus with small letters', B,
+     "\"%08X:%02X:%02X.0 UUID ",
+     "\"%08X:%02x:%02X.0 UUID "),
+    ('cuda_device_identity writes the identifier with capital letters', B,
+     "UUID %02x%02x%02x%02x-",
+     "UUID %02X%02X%02X%02X-"),
+    ('cuda_device_identity writes the last byte but one twice', B,
+     "uuid[12], uuid[13], uuid[14], uuid[15]);",
+     "uuid[12], uuid[13], uuid[14], uuid[14]);"),
+    ('cuda_device_identity writes a byte below 16 with one digit', B,
+     "-%02x%02x-%02x%02x-%02x%02x-",
+     "-%02x%x-%02x%02x-%02x%02x-"),
+    ('cuda_device_line leaves out what tells the device from the others', B,
+     "+ std::to_string(major) + \".\" + std::to_string(minor) + \", \" + identity + \"), \" + format_bytes(freeBytes)",
+     "+ std::to_string(major) + \".\" + std::to_string(minor) + \"), \" + format_bytes(freeBytes)"),
+    ('cuda_device_line gives the processes that see the same devices as those of the node', B,
+     "+ std::to_string(o.node_size) + \" on the node)\"",
+     "+ std::to_string(o.local_size) + \" on the node)\""),
+    ('cuda_kernels_context does not name what the kernels were built for', B,
+     "the kernels of this program were built for the compute capabilities \" + builtFor",
+     "the kernels of this program were built for the compute capabilities \" + std::string()"),
+    ('cuda_kernels_context writes the capability of the device the wrong way round', B,
+     "\": it is a \" + model + \" of compute capability \" + std::to_string(major) + \".\"\n      + std::to_string(minor)",
+     "\": it is a \" + model + \" of compute capability \" + std::to_string(minor) + \".\"\n      + std::to_string(major)"),
+    ('cuda_kernels_context does not say which device', B,
+     "  return cuda_init_context(id, ndev, o) + \": it is a \"",
+     "  return std::string(\"a device\") + \": it is a \""),
+    ('cuda_alloc_note gives the total memory as the free memory', B,
+     "\"had \" + format_bytes(freeBytes) + \" of \" + format_bytes(totalBytes)",
+     "\"had \" + format_bytes(totalBytes) + \" of \" + format_bytes(totalBytes)"),
+    ('cuda_alloc_note gives numbers the device did not give', B,
+     "      + (known ? \"had \"",
+     "      + (true ? \"had \""),
+    ('cuda_alloc_note does not say how much was asked', B,
+     "  return \" (\" + format_bytes(bytes) + \" were asked of CUDA device \"",
+     "  return \" (\" + format_bytes(0) + \" were asked of CUDA device \""),
+    ('cuda_alloc_note names the number of devices as the device', B,
+     "\" were asked of CUDA device \" + std::to_string(id) + \" of \" + std::to_string(ndev)",
+     "\" were asked of CUDA device \" + std::to_string(ndev) + \" of \" + std::to_string(ndev)"),
+    ('a back end does not pass on what its runtime gives for its device', B,
+     "      return rt_.device();",
+     "      return \"\";"),
+    ('the host back end claims to have a device', H,
+     "    // The host back end has no device.\n    std::string device() const\n    {\n      return \"\";",
+     "    // The host back end has no device.\n    std::string device() const\n    {\n      return \"host\";"),
 ]
 
 

@@ -854,6 +854,7 @@ void test_format_bytes()
   Options o;
   o.local_rank = 3;
   o.local_size = 48;
+  o.node_size = 96;
   const std::string none = fsils_dev::cuda_init_context(-1, 0, o);
   check(none.find("no CUDA device") != std::string::npos && none.find("local rank 3 of 48") != std::string::npos,
       "cuda_init_context: before a device is chosen the text says so, with the local rank", none);
@@ -863,17 +864,54 @@ void test_format_bytes()
   const std::string first = fsils_dev::cuda_init_context(0, 1, o);
   check(first.find("device 0 of 1") != std::string::npos && first.find("no CUDA device") == std::string::npos,
       "cuda_init_context: device 0 is a device that was chosen", first);
-  const std::string line = fsils_dev::cuda_device_line(2, 4, "Model X", 8, 6, static_cast<size_t>(3) << 30,
+  // The identity of a device: its place on the PCI bus and its 16 bytes,
+  // in the notation of nvidia-smi. The bytes are written in their order,
+  // each with two digits, also those above 127 and below 16.
+  unsigned char uuid[16];
+  for (int k = 0; k < 16; k++) {
+    uuid[k] = static_cast<unsigned char>(0x5b + 11 * k);
+  }
+  uuid[2] = 0x00;
+  uuid[5] = 0x0a;
+  uuid[9] = 0xff;
+  const std::string identity = fsils_dev::cuda_device_identity(9, 1, 0, uuid);
+  check(identity == "00000009:01:00.0 UUID 5b66007c-870a-9da8-b3ff-c9d4dfeaf500",
+      "cuda_device_identity: PCI domain, bus and device in hexadecimal as nvidia-smi writes them, then the 16 bytes in their order", identity);
+  const std::string identity2 = fsils_dev::cuda_device_identity(0x1a2b, 0xaf, 0x1e, uuid);
+  check(identity2.compare(0, 16, "00001A2B:AF:1E.0") == 0, "cuda_device_identity: bus and device above 9 are written with capital letters, "
+      "the domain with eight digits", identity2);
+  uuid[15] = 0xf6;
+  const std::string otherByte = fsils_dev::cuda_device_identity(9, 1, 0, uuid);
+  uuid[15] = 0x00;
+  const std::string otherBus = fsils_dev::cuda_device_identity(9, 2, 0, uuid);
+  check(otherByte != identity && otherBus != identity && otherByte.size() == identity.size() && otherBus.size() == identity.size(),
+      "cuda_device_identity: another last byte or another bus is another identity of the same length", otherByte + " / " + otherBus);
+
+  const std::string line = fsils_dev::cuda_device_line(2, 4, "Model X", 8, 6, identity, static_cast<size_t>(3) << 30,
       static_cast<size_t>(1) << 34, o);
   check(line.find("device 2 of 4") != std::string::npos && line.find("Model X") != std::string::npos
       && line.find("8.6") != std::string::npos && line.find("3.00 GiB of 16.00 GiB") != std::string::npos
-      && line.find("local rank 3 of 48") != std::string::npos && line.find("waiting") == std::string::npos
-      && line.find('\n') == std::string::npos,
-      "cuda_device_line: device, model, capability, free of total memory, local rank; one line",
-      line);
+      && line.find("local rank 3 of 48 among the processes of the node that see the same devices (96 on the node)") != std::string::npos
+      && line.find(identity) != std::string::npos && line.find("waiting") == std::string::npos && line.find('\n') == std::string::npos,
+      "cuda_device_line: device, model, capability, identity, free of total memory, local rank among the processes that see the same devices, "
+      "the number of processes of the node; one line", line);
   o.sync = true;
-  check(fsils_dev::cuda_device_line(2, 4, "Model X", 8, 6, 1, 2, o).find("waiting after every launch") != std::string::npos,
+  check(fsils_dev::cuda_device_line(2, 4, "Model X", 8, 6, identity, 1, 2, o).find("waiting after every launch") != std::string::npos,
       "cuda_device_line: with Options::sync the line says that the back end waits after every launch");
+  const std::string kernels = fsils_dev::cuda_kernels_context(2, 4, "Model X", 8, 6, "80,90", o);
+  check(kernels.find(some) == 0 && kernels.find("Model X of compute capability 8.6") != std::string::npos
+      && kernels.find("built for the compute capabilities 80,90") != std::string::npos && kernels.find('\n') == std::string::npos,
+      "cuda_kernels_context: the text of a failed first launch starts as that of a device that cannot be used and names the model, the "
+      "capability of the device and the capabilities the kernels were built for", kernels);
+
+  // What is added to the error of an allocation the device refused.
+  const std::string refused = fsils_dev::cuda_alloc_note(static_cast<size_t>(5) << 29, 2, 4, "Model X", identity, true,
+      static_cast<size_t>(3) << 28, static_cast<size_t>(1) << 34);
+  check(refused == " (2.50 GiB were asked of CUDA device 2 of 4 (Model X, " + identity + "), which had 768.00 MiB of 16.00 GiB free at that moment)",
+      "cuda_alloc_note: how much was asked of which device and how much it had free", refused);
+  const std::string unknown = fsils_dev::cuda_alloc_note(4096, 0, 1, "Model X", identity, false, 123, 456);
+  check(unknown == " (4.00 KiB were asked of CUDA device 0 of 1 (Model X, " + identity + "), which could not say how much it had free)",
+      "cuda_alloc_note: when the device cannot say how much it has free, the text says so and gives no numbers", unknown);
 }
 
 //=====================================================
@@ -1765,6 +1803,11 @@ class SpyRuntime
       return "recording runtime of the test";
     }
 
+    std::string device() const
+    {
+      return "the device of the recording runtime";
+    }
+
     fsils_dev::DevBlock alloc(const size_t bytes, const char* what)
     {
       SpyLog& log = *spy;
@@ -1995,6 +2038,7 @@ void test_spy_calls()
   SpyLog& log = s.log;
   check(std::string(be->name()) == "spy" && be->describe().find("recording runtime of the test") != std::string::npos,
       "recording runtime: name() and describe() are those of the runtime", be->describe());
+  check(be->device() == "the device of the recording runtime", "recording runtime: device() is that of the runtime", be->device());
 
   const std::vector<int> rowPtr = {0, 1, 2, 2, 3, 2, 3, 4, 5, 6};  // row 2 is empty
   const std::vector<int> colPtr = {0, 2, 1, 4, 3, 3, 0};
@@ -2782,6 +2826,7 @@ Backend* make_backend(const Pass& pass, const bool sync = false)
   if (pass.cuda) {
     o.local_rank = local_rank;
     o.local_size = local_size;
+    o.node_size = node_size;
     return fsils_dev::make_cuda_backend(o);
   }
   return fsils_dev::make_host_backend(o);
@@ -4985,8 +5030,8 @@ void test_bookkeeping(Pass& pass)
     refused(kind, "vec_destroy", "shut down", "vec_destroy of null: refused after shutdown" + tag,
         [&]() { be->vec_destroy(nullptr); });
     refused(kind, "sync", "shut down", "sync: refused after shutdown" + tag, [&]() { be->sync(); });
-    accepted("name, describe, memory_use, counters" + tag + ": still answer after shutdown", [&]() {
-      const std::string line = std::string(be->name()) + be->describe();
+    accepted("name, describe, device, memory_use, counters" + tag + ": still answer after shutdown", [&]() {
+      const std::string line = std::string(be->name()) + be->describe() + be->device();
       const MemoryUse now = be->memory_use();
       const Counters c = be->counters();
       if (line.empty() || now.vectors != 0 || c.launches == 0) {
@@ -5139,6 +5184,22 @@ void run_backend_tests()
     // how a run is spread over the devices of its nodes.
     std::printf("[rank %d] part 1 runs on: %s\n", rank, be->describe().c_str());
     std::fflush(stdout);
+    // The device of the back end is one of those this process can see, and
+    // the line of the back end names it.
+    {
+      const std::string device = be->device();
+      std::string seen;
+      try {
+        seen = fsils_dev::cuda_visible_devices();
+      } catch (const std::exception& e) {
+        seen = std::string("cuda_visible_devices() failed: ") + e.what();
+      }
+      check(!device.empty() && device.find('\n') == std::string::npos && ("\n" + seen).find("\n" + device + "\n") != std::string::npos,
+          "device(), cuda: what the back end gives for its device is one of the lines of cuda_visible_devices()",
+          "device: " + device + " / seen: " + seen);
+      check(!device.empty() && be->describe().find(device) != std::string::npos, "describe(), cuda: the line names the device as device() does",
+          be->describe());
+    }
     pass.be = be.get();
     run_backend_pass(pass);
     accepted("destructor, cuda: the back end of the pass", [&]() { be.reset(); });
@@ -5146,6 +5207,8 @@ void run_backend_tests()
 #ifndef FSILS_DEV_HAVE_CUDA
     check_throws([]() { delete fsils_dev::make_cuda_backend(Options()); }, "[fsils_dev cuda]",
         "make_cuda_backend: in a build without CUDA it throws an error of the CUDA back end");
+    check_throws([]() { fsils_dev::cuda_visible_devices(); }, "[fsils_dev cuda]|built without the CUDA back end",
+        "cuda_visible_devices: in a build without CUDA it throws the error of make_cuda_backend");
 #endif
     // The host back end with each of its four option sets.
     std::vector<Pass> passes(4);
@@ -5155,6 +5218,7 @@ void run_backend_tests()
       pass.reverse = (k % 2 == 1);
       pass.tag = std::string(pass.grid ? "grid order" : "FSILS order") + (pass.reverse ? ", reversed" : "");
       std::unique_ptr<Backend> be(make_backend(pass));
+      check(be->device().empty(), "device(), " + pass.tag + ": the host back end has no device", be->device());
       pass.be = be.get();
       run_backend_pass(pass);
       pass.be = nullptr;

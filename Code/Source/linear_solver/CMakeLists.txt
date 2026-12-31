@@ -67,6 +67,10 @@ if(SV_USE_CUDA)
   # bit on the machine that has the GPU. The kernels are bound by memory
   # traffic, not by arithmetic.
   set_source_files_properties(device/fsils_dev_cuda.cu PROPERTIES COMPILE_OPTIONS "--fmad=false")
+  # The file is told what its kernels are built for, so that a device that
+  # cannot load them is refused with both named.
+  string(REPLACE ";" "," FSILS_DEV_CUDA_ARCHS "${CMAKE_CUDA_ARCHITECTURES}")
+  set_property(SOURCE device/fsils_dev_cuda.cu APPEND PROPERTY COMPILE_DEFINITIONS "FSILS_DEV_CUDA_ARCHS=\"${FSILS_DEV_CUDA_ARCHS}\"")
 endif()
 # The same for the host side: on AArch64 the compiler would otherwise fuse
 # a*b+c, on x86-64 this changes nothing unless FMA is enabled. The option

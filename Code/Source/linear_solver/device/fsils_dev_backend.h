@@ -23,6 +23,7 @@
 //   explicit RT(const Options&);
 //   const char* name() const;
 //   std::string describe() const;
+//   std::string device() const;                                // see Backend::device()
 //   DevBlock alloc(size_t bytes, const char* what);            // bytes > 0
 //   void free(const DevBlock& block, const char* what);
 //   void upload(void* dev, const void* host, size_t bytes, const char* what);
@@ -232,18 +233,71 @@ inline std::string format_bytes(const size_t bytes)
   return text;
 }
 
+//----------------------
+// cuda_device_identity
+//----------------------
+// What tells one CUDA device from the others of its node: where it sits on
+// the PCI bus and its 16-byte identifier, both written as nvidia-smi
+// writes them (for example 00000009:01:00.0 and
+// 5b0e0a0f-2b3c-4d5e-6f70-8192a3b4c5d6), so that a line of the solver can
+// be looked up in the output of that tool. The number a process has for a
+// device says less: it counts the devices that process can see.
+//
+inline std::string cuda_device_identity(const int pciDomain, const int pciBus, const int pciDevice, const unsigned char* uuid)
+{
+  char text[96];
+  std::snprintf(text, sizeof(text), "%08X:%02X:%02X.0 UUID %02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+      static_cast<unsigned>(pciDomain), static_cast<unsigned>(pciBus) & 0xffu, static_cast<unsigned>(pciDevice) & 0xffu,
+      uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5], uuid[6], uuid[7], uuid[8], uuid[9], uuid[10], uuid[11],
+      uuid[12], uuid[13], uuid[14], uuid[15]);
+  return text;
+}
+
 //------------------
 // cuda_device_line
 //------------------
 // The device part of Backend::describe() for the CUDA back end.
 //
 inline std::string cuda_device_line(const int id, const int ndev, const char* model, const int major, const int minor,
-    const size_t freeBytes, const size_t totalBytes, const Options& o)
+    const std::string& identity, const size_t freeBytes, const size_t totalBytes, const Options& o)
 {
   return "CUDA device " + std::to_string(id) + " of " + std::to_string(ndev) + " (" + model + ", compute capability "
-      + std::to_string(major) + "." + std::to_string(minor) + "), " + format_bytes(freeBytes) + " of "
+      + std::to_string(major) + "." + std::to_string(minor) + ", " + identity + "), " + format_bytes(freeBytes) + " of "
       + format_bytes(totalBytes) + " free at start, local rank " + std::to_string(o.local_rank) + " of "
-      + std::to_string(o.local_size) + (o.sync ? ", waiting after every launch" : "");
+      + std::to_string(o.local_size) + " among the processes of the node that see the same devices ("
+      + std::to_string(o.node_size) + " on the node)" + (o.sync ? ", waiting after every launch" : "");
+}
+
+//----------------------
+// cuda_kernels_context
+//----------------------
+// What the CUDA back end was about when the first launch failed: the
+// device may be one the kernels were not built for, so the text names what
+// the device is and what the build was given.
+//
+inline std::string cuda_kernels_context(const int id, const int ndev, const char* model, const int major, const int minor,
+    const char* builtFor, const Options& o)
+{
+  return cuda_init_context(id, ndev, o) + ": it is a " + model + " of compute capability " + std::to_string(major) + "."
+      + std::to_string(minor) + ", and the kernels of this program were built for the compute capabilities " + builtFor
+      + " (CMAKE_CUDA_ARCHITECTURES)";
+}
+
+//-----------------
+// cuda_alloc_note
+//-----------------
+// What the CUDA back end adds to the error of an allocation the device
+// refused: how much was asked of which device, and how much that device
+// had free at that moment, for all the processes that use it together,
+// if the runtime could still say.
+//
+inline std::string cuda_alloc_note(const size_t bytes, const int id, const int ndev, const std::string& model,
+    const std::string& identity, const bool known, const size_t freeBytes, const size_t totalBytes)
+{
+  return " (" + format_bytes(bytes) + " were asked of CUDA device " + std::to_string(id) + " of " + std::to_string(ndev) + " ("
+      + model + ", " + identity + "), which "
+      + (known ? "had " + format_bytes(freeBytes) + " of " + format_bytes(totalBytes) + " free at that moment"
+               : std::string("could not say how much it had free")) + ")";
 }
 
 // A block of device memory. 'handle' is what callers of the interface see
@@ -573,6 +627,11 @@ class BackendImpl : public Backend
     const char* name() const override
     {
       return rt_.name();
+    }
+
+    std::string device() const override
+    {
+      return rt_.device();
     }
 
     std::string describe() const override

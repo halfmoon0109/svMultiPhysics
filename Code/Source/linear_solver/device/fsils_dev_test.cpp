@@ -35,6 +35,7 @@ int rank = 0;
 int size = 1;
 int local_rank = 0;
 int local_size = 1;
+int node_size = 1;
 
 namespace {
 
@@ -229,13 +230,6 @@ int main(int argc, char* argv[])
   started_stdout = dup(1);
   started_stderr = dup(2);
   std::set_terminate(ended_by_terminate);
-  {
-    MPI_Comm node;
-    MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &node);
-    MPI_Comm_rank(node, &local_rank);
-    MPI_Comm_size(node, &local_size);
-    MPI_Comm_free(&node);
-  }
 
   bool usage = false;
   for (int i = 1; i < argc; i++) {
@@ -268,6 +262,10 @@ int main(int argc, char* argv[])
     MPI_Finalize();
     return 2;
   }
+
+  // The place of this process among those of its node (local_rank,
+  // local_size, node_size), before either part makes a back end.
+  find_place();
 
   // An exception that reaches this point is a failure of the test program
   // or of what it tests, on this process only: the others may be waiting
