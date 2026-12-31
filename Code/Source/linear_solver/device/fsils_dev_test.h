@@ -33,6 +33,7 @@ struct Args
   bool solver_part = true;
   bool verbose = false;          // --verbose: print the checks that pass too
   int fail_rank = -1;            // --fail-rank R: see run_solver_tests()
+  std::uint64_t seed = 0;        // --seed N: other test data, see seeded()
 };
 
 extern Args args;
@@ -40,6 +41,12 @@ extern Args args;
 // Rank of this process and number of processes (MPI_COMM_WORLD).
 extern int rank;
 extern int size;
+
+// The seed of some test data, changed by --seed N: with N = 0 it is 'seed'
+// itself, with every other N another number. What a check expects must
+// not depend on the data it happens to get; running the program with other
+// values of N shows where it does.
+std::uint64_t seeded(const std::uint64_t seed);
 
 // Records one check. 'name' says what is checked, 'detail' what was found
 // (shown when it fails). Returns 'ok'.

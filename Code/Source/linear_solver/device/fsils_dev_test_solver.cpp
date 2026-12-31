@@ -569,8 +569,9 @@ double cell_value(const Family family, const std::uint64_t seed, const int cell,
   if (u == v) {
     return 11.0;
   }
-  const std::uint64_t k = (family == Family::spd) ? key(seed, static_cast<std::uint64_t>(cell), std::min(u, v), std::max(u, v))
-      : key(seed, static_cast<std::uint64_t>(cell), u, v);
+  const std::uint64_t s = seeded(seed);
+  const std::uint64_t k = (family == Family::spd) ? key(s, static_cast<std::uint64_t>(cell), std::min(u, v), std::max(u, v))
+      : key(s, static_cast<std::uint64_t>(cell), u, v);
   return ((i == j) ? -1.0 : 0.0) + 0.125 * dyadic(k);
 }
 
@@ -612,7 +613,7 @@ Array<double> global_vector(const Problem& p, const int dof, const std::uint64_t
   Array<double> v(dof, p.lhs.nNo);
   for (int Ac = 0; Ac < p.lhs.nNo; Ac++) {
     for (int i = 0; i < dof; i++) {
-      v(i, Ac) = scale * dyadic(key(seed, static_cast<std::uint64_t>(p.gOf[Ac]), static_cast<std::uint64_t>(i)));
+      v(i, Ac) = scale * dyadic(key(seeded(seed), static_cast<std::uint64_t>(p.gOf[Ac]), static_cast<std::uint64_t>(i)));
     }
   }
   return v;
@@ -626,7 +627,7 @@ Array<double> global_vector(const Problem& p, const int dof, const std::uint64_t
 Array<double> local_vector(const Problem& p, const int dof, const std::uint64_t seed)
 {
   Array<double> v(dof, p.lhs.nNo);
-  std::uint64_t state = key(seed, static_cast<std::uint64_t>(rank));
+  std::uint64_t state = key(seeded(seed), static_cast<std::uint64_t>(rank));
   for (int n = 0; n < v.size(); n++) {
     v.data()[n] = random_value(state);
   }
@@ -725,7 +726,8 @@ Array<double> nodal_values(const Problem& p, const std::vector<int>& nodes, cons
   Array<double> v(rows, static_cast<int>(nodes.size()));
   for (size_t a = 0; a < nodes.size(); a++) {
     for (int i = 0; i < rows; i++) {
-      v(i, static_cast<int>(a)) = dyadic(key(seed, static_cast<std::uint64_t>(p.part.gnode[nodes[a]]), static_cast<std::uint64_t>(i)));
+      v(i, static_cast<int>(a))
+          = dyadic(key(seeded(seed), static_cast<std::uint64_t>(p.part.gnode[nodes[a]]), static_cast<std::uint64_t>(i)));
     }
   }
   return v;
@@ -2854,7 +2856,8 @@ void request_data(const Problem& p, const Request& q, Array<double>& Val, Array<
   Val = matrix_values(p, q.dof, q.c.gmres ? Family::general : Family::spd, q.c.seed);
   for (int a = 0; a < p.part.nNo(); a++) {
     for (int i = 0; i < q.dof; i++) {
-      Ri(i, a) = q.c.rhsScale * dyadic(key(60 + q.c.seed, static_cast<std::uint64_t>(p.part.gnode[a]), static_cast<std::uint64_t>(i)));
+      Ri(i, a) = q.c.rhsScale
+          * dyadic(key(seeded(60 + q.c.seed), static_cast<std::uint64_t>(p.part.gnode[a]), static_cast<std::uint64_t>(i)));
     }
   }
 }

@@ -4,11 +4,13 @@
 // Test program of the FSILS device solver, see fsils_dev_test.h.
 //
 //   mpirun -np N fsils_dev_test [--backend host|cuda] [--only backend|solver]
-//                               [--verbose] [--fail-rank R]
+//                               [--verbose] [--seed N] [--fail-rank R]
 //
 // Output: one line 'FAIL ...' for every check that fails ('PASS ...' too
 // with --verbose), each with the rank of the process, and at the end
 //   N checks passed, N failed, N not run
+// --seed N runs the same checks on other random data (N = 0 is the data of
+// a run without the option); the last line then names N.
 // The exit status is 0 if no check failed, 1 if one did, 2 for a wrong
 // command line.
 
@@ -18,6 +20,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -35,6 +38,11 @@ long n_failed = 0;
 long n_not_run = 0;
 
 };
+
+std::uint64_t seeded(const std::uint64_t seed)
+{
+  return seed + 0xD6E8FEB86659FD93ull * args.seed;
+}
 
 bool check(const bool ok, const std::string& name, const std::string& detail)
 {
@@ -168,6 +176,9 @@ int main(int argc, char* argv[])
       i++;
     } else if (a == "--verbose") {
       args.verbose = true;
+    } else if (a == "--seed" && !value.empty() && value.size() <= 18 && value.find_first_not_of("0123456789") == std::string::npos) {
+      args.seed = std::strtoull(value.c_str(), nullptr, 10);
+      i++;
     } else if (a == "--fail-rank" && !value.empty() && value.find_first_not_of("0123456789") == std::string::npos) {
       args.fail_rank = std::atoi(value.c_str());
       i++;
@@ -177,7 +188,8 @@ int main(int argc, char* argv[])
   }
   if (usage) {
     if (rank == 0) {
-      std::fprintf(stderr, "usage: fsils_dev_test [--backend host|cuda] [--only backend|solver] [--verbose] [--fail-rank R]\n");
+      std::fprintf(stderr,
+          "usage: fsils_dev_test [--backend host|cuda] [--only backend|solver] [--verbose] [--seed N] [--fail-rank R]\n");
     }
     MPI_Finalize();
     return 2;
@@ -203,8 +215,9 @@ int main(int argc, char* argv[])
   long all[3] = {0, 0, 0};
   MPI_Allreduce(mine, all, 3, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
   if (rank == 0) {
-    std::printf("%ld checks passed, %ld failed, %ld not run (%d process%s, back end %s)\n", all[0], all[1], all[2], size,
-        size == 1 ? "" : "es", args.backend.c_str());
+    const std::string seedText = (args.seed == 0) ? "" : ", seed " + std::to_string(args.seed);
+    std::printf("%ld checks passed, %ld failed, %ld not run (%d process%s, back end %s%s)\n", all[0], all[1], all[2], size,
+        size == 1 ? "" : "es", args.backend.c_str(), seedText.c_str());
     std::fflush(stdout);
   }
   MPI_Finalize();

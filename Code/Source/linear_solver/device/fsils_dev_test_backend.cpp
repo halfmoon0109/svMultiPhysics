@@ -320,10 +320,11 @@ std::vector<int> shuffled(const size_t n, std::uint64_t& state)
   return order;
 }
 
-// A seed that differs from process to process and from use to use.
+// A seed that differs from process to process and from use to use, and
+// with --seed N from run to run.
 std::uint64_t seed_of(const std::uint64_t use)
 {
-  return 0x5DEECE66Dull * (use + 1) + 0x9E3779B9ull * static_cast<std::uint64_t>(rank);
+  return seeded(0x5DEECE66Dull * (use + 1) + 0x9E3779B9ull * static_cast<std::uint64_t>(rank));
 }
 
 //------------
@@ -974,10 +975,18 @@ void test_templates()
     check_same_bits(expected, sums, 8, "reduce_tree_step: a thread at or above the width does nothing");
   }
   {
+    // Of random terms about one set in eight has the same bits as a tree
+    // and as a running sum: the terms are drawn until they tell the two
+    // apart.
     std::uint64_t state = seed_of(50);
-    const std::vector<double> terms = random_vector(256, state);
-    const double expected = grid_sum(256, 256, [&](const double s, const size_t e) { return s + terms[e]; });
-    const double serial = serial_sum(256, [&](const double s, const size_t e) { return s + terms[e]; });
+    std::vector<double> terms;
+    double expected = 0.0;
+    double serial = 0.0;
+    for (int draw = 0; draw < 100 && (draw == 0 || expected == serial); draw++) {
+      terms = random_vector(256, state);
+      expected = grid_sum(256, 256, [&](const double s, const size_t e) { return s + terms[e]; });
+      serial = serial_sum(256, [&](const double s, const size_t e) { return s + terms[e]; });
+    }
     for (int descending = 0; descending <= 1; descending++) {
       double sums[256];
       for (size_t t = 0; t < 256; t++) {
@@ -3289,16 +3298,26 @@ void test_operations(Pass& pass, const HostMatrix& M, const bool big, const std:
       }
       v.same(pass, "scal" + at, "x = -x on the first vector of a block");
 
-      a = 3.0 + random_value(state);
+      // The divisor. For most divisors about a quarter of the values have
+      // other bits when divided by a than when multiplied with 1/a; for one
+      // whose inverse is rounded by very little none has, and then another
+      // divisor is drawn.
+      size_t differs = 0;
+      for (int draw = 0; draw < 100; draw++) {
+        a = 3.0 + random_value(state);
+        differs = 0;
+        for (size_t t = 0; t < len; t++) {
+          differs += (v.host(4)[t] / a != v.host(4)[t] * (1.0 / a)) ? 1 : 0;
+        }
+        if (differs > 0 || len < 100) {
+          break;
+        }
+      }
       m.restart();
       be->div(A, a, v.vec(4));
       m.advanced(launch, 0, 0, title("div", "one launch, no copy"));
-      size_t differs = 0;
       for (size_t t = 0; t < len; t++) {
-        const double quotient = v.host(4)[t] / a;
-        const double product = v.host(4)[t] * (1.0 / a);
-        differs += (quotient != product) ? 1 : 0;
-        v.host(4)[t] = quotient;
+        v.host(4)[t] = v.host(4)[t] / a;
       }
       v.same(pass, "div" + at, "x = x / a, a division and not a multiplication with 1/a");
       if (len >= 100) {
@@ -4158,7 +4177,10 @@ void test_faces(Pass& pass)
         accepted("matrix_set_faces" + d + ", " + pass.tag
             + ": valid lists, a gather node twice, are accepted after refused ones",
             [&]() { send_faces(be, A, ok); });
-        // gVal is 0.5 everywhere: S[0] = 0.5*(x0 + x1) of node 4, twice.
+        // gVal is 0.5 everywhere: S[0] = 0.5*(x0 + x1) of node 4, twice,
+        // the two entries added as the back end of this pass adds the
+        // entries of a face (FSILS one after the other, a grid as the sums
+        // of two threads); the longest face has two entries.
         for (size_t t = 0; t < len; t++) {
           v.host(1)[t] = random_value(state);
         }
@@ -4167,8 +4189,14 @@ void test_faces(Pass& pass)
         be->bc_gather(A, v.vec(1), S);
         const double* x = v.host(1);
         double ref[2];
-        ref[0] = 0.0 + 0.5 * x[nd * 4] + 0.5 * x[nd * 4 + 1] + 0.5 * x[nd * 4] + 0.5 * x[nd * 4 + 1];
-        ref[1] = 0.0 + 0.5 * x[nd * 9] + 0.5 * x[nd * 9 + 1];
+        ref[0] = reference_sum(pass, 2, 2, [&](double s, const size_t) {
+          s = s + 0.5 * x[nd * 4];
+          return s + 0.5 * x[nd * 4 + 1];
+        });
+        ref[1] = reference_sum(pass, 1, 2, [&](double s, const size_t) {
+          s = s + 0.5 * x[nd * 9];
+          return s + 0.5 * x[nd * 9 + 1];
+        });
         compare(pass, "bc_gather" + d + ", 2 faces, node 4 twice in the gather list of face 0",
             "a repeated node is added twice", ref, S, 2);
         // A call that is refused changes nothing: the faces sent before it
