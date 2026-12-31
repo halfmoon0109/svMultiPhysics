@@ -53,8 +53,9 @@
 #include <vector>
 
 // dup, dup2, close: stdout and stderr of a process are read back;
-// socketpair, recv, fcntl: the write calls on stderr are counted
+// socketpair, recv, fcntl, poll: the write calls on stderr are counted
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -139,10 +140,14 @@ typedef std::vector<MpiCall> MpiCalls;
 // anywhere.
 MpiCalls* mpi_calls = nullptr;
 
+// What a test wants done when this process makes an MPI call, before the
+// call is passed on to the library, if anything.
+std::function<void(const MpiCall&)> at_mpi_call;
+
 void note_mpi_call(const char* name, const int count, const MPI_Datatype type, const MPI_Op op, const int peer, const int tag,
     const MPI_Comm comm)
 {
-  if (mpi_calls != nullptr) {
+  if (mpi_calls != nullptr || at_mpi_call) {
     MpiCall call;
     call.name = name;
     call.count = count;
@@ -151,7 +156,12 @@ void note_mpi_call(const char* name, const int count, const MPI_Datatype type, c
     call.peer = peer;
     call.tag = tag;
     call.comm = comm;
-    mpi_calls->push_back(call);
+    if (at_mpi_call) {
+      at_mpi_call(call);
+    }
+    if (mpi_calls != nullptr) {
+      mpi_calls->push_back(call);
+    }
   }
 }
 
@@ -2604,6 +2614,17 @@ class WriteWatch
       return read_ >= 0;
     }
 
+    // Whether anything has been written to stderr since the watch began.
+    bool written() const
+    {
+      if (read_ < 0) {
+        return false;
+      }
+      std::fflush(stderr);
+      struct pollfd waiting = {read_, POLLIN, 0};
+      return poll(&waiting, 1, 0) == 1 && (waiting.revents & POLLIN) != 0;
+    }
+
     // Ends the watch; returns the number of write calls, their text and
     // the bytes of each call, as "128 + 20".
     int stop(std::string& text, std::string& bytes)
@@ -2636,6 +2657,10 @@ class WriteWatch
     int read_ = -1;
 };
 
+// The watch of captured_writes() while its fn() runs, for a test that has
+// to know in the middle of fn() whether stderr was written to.
+const WriteWatch* running_watch = nullptr;
+
 // How a text reached stderr: the number of write calls (-1 if stderr could
 // not be watched) and the bytes of each call. Pieces of 128 bytes are what
 // glibc makes of a formatted print to a stream without a buffer; pieces of
@@ -2663,7 +2688,14 @@ Text captured_writes(const F& fn, Writes& writes)
   {
     WriteWatch watch;
     if (watch.watching()) {
-      fn();
+      running_watch = &watch;
+      try {
+        fn();
+      } catch (...) {
+        running_watch = nullptr;
+        throw;
+      }
+      running_watch = nullptr;
       writes.calls = watch.stop(text.err, writes.bytes);
       text.out = out.stop();
       return text;
@@ -3507,14 +3539,32 @@ void test_dispatch(const std::vector<Mesh>& meshes)
   // error that names the process and has every part of 'parts'; its text
   // has to be on stderr. The next solve, with good switches, has to work:
   // without finalize() where the switches themselves were refused.
+  //
+  // 'when' is when this process has to write the line of the error. A
+  // process that cannot read its own switches writes it before it compares
+  // them with those of the others (the MPI_Allreduce of 12 MPI_INT with
+  // MPI_MIN): the others end the run as soon as they know, and a launcher
+  // may then stop this process before it has said what only it can say.
+  // Every other error is found after the comparison.
+  enum When { before, after };
   bool unwatched = false;  // said once that the write calls cannot be counted
   const auto expect_error = [&](const std::vector<std::string>& switches, const std::string& parts, const std::string& what,
-      const bool finalizeFirst) {
+      const bool finalizeFirst, const When when) {
     const std::string name = "[switches: " + what + "; here: " + join(switches) + "] ";
     set_switches(switches);
     Outcome failed;
     Writes writes;
+    int comparisons = 0;
+    bool saidBefore = false;
+    at_mpi_call = [&](const MpiCall& call) {
+      if (std::strcmp(call.name, "MPI_Allreduce") == 0 && call.count == 12 && call.type == MPI_INT && call.op == MPI_MIN) {
+        if (comparisons++ == 0) {
+          saidBefore = running_watch != nullptr && running_watch->written();
+        }
+      }
+    };
     const Text text = captured_writes([&] { failed = call_fsils_solve(p, gmres3); }, writes);
+    at_mpi_call = nullptr;
     check_throws([&] {
       if (!failed.error.empty()) {
         throw std::runtime_error(failed.error);
@@ -3525,6 +3575,12 @@ void test_dispatch(const std::vector<Mesh>& meshes)
           name + "the text of the error, and nothing else, is written to stderr of this process", one_line(text.err + text.out));
       if (writes.calls >= 0) {
         check(writes.calls == 1, name + "the line of the error reaches stderr with one write call", writes.text());
+        if (size > 1) {
+          check(comparisons == 1 && saidBefore == (when == before), name + (when == before ? "this process, which cannot read "
+              "its own switches, has written its line when it compares them with those of the others" : "this process has "
+              "written nothing when it compares its switches with those of the others: the error is found after that"),
+              std::to_string(comparisons) + " comparison(s), " + (saidBefore ? "a line" : "nothing") + " written before the first");
+        }
       } else if (!unwatched) {
         unwatched = true;
         not_run("[switches] the line of an error of fsils_solve reaches stderr with one write call",
@@ -3546,19 +3602,19 @@ void test_dispatch(const std::vector<Mesh>& meshes)
   };
 
   // 7. Values that are not understood or cannot be honoured.
-  expect_error({"SV_FSILS_DEVICE=gpu"}, "SV_FSILS_DEVICE=gpu is not understood: use off, host or cuda", "a device that does not exist", false);
-  expect_error({"SV_FSILS_DEVICE=HOST"}, "SV_FSILS_DEVICE=HOST is not understood: use off, host or cuda", "a device in capitals", false);
-  expect_error({on, "SV_FSILS_DEVICE_ORTH=cgs"}, "SV_FSILS_DEVICE_ORTH=cgs is not understood: use cgs2 or mgs", "an orthogonalisation that does not exist", false);
-  expect_error({on, "SV_FSILS_DEVICE_REDUCE=tree"}, "SV_FSILS_DEVICE_REDUCE=tree is not understood: use serial or grid", "an order of adding up that does not exist", false);
-  expect_error({on, "SV_FSILS_DEVICE_SYNC=yes"}, "SV_FSILS_DEVICE_SYNC=yes is not understood: use 1 or 0", "SYNC that is neither 1 nor 0", false);
-  expect_error({on, "SV_FSILS_DEVICE_PROFILE=2"}, "SV_FSILS_DEVICE_PROFILE=2 is not understood: use 1 or 0", "PROFILE that is neither 1 nor 0", false);
+  expect_error({"SV_FSILS_DEVICE=gpu"}, "SV_FSILS_DEVICE=gpu is not understood: use off, host or cuda", "a device that does not exist", false, before);
+  expect_error({"SV_FSILS_DEVICE=HOST"}, "SV_FSILS_DEVICE=HOST is not understood: use off, host or cuda", "a device in capitals", false, before);
+  expect_error({on, "SV_FSILS_DEVICE_ORTH=cgs"}, "SV_FSILS_DEVICE_ORTH=cgs is not understood: use cgs2 or mgs", "an orthogonalisation that does not exist", false, before);
+  expect_error({on, "SV_FSILS_DEVICE_REDUCE=tree"}, "SV_FSILS_DEVICE_REDUCE=tree is not understood: use serial or grid", "an order of adding up that does not exist", false, before);
+  expect_error({on, "SV_FSILS_DEVICE_SYNC=yes"}, "SV_FSILS_DEVICE_SYNC=yes is not understood: use 1 or 0", "SYNC that is neither 1 nor 0", false, before);
+  expect_error({on, "SV_FSILS_DEVICE_PROFILE=2"}, "SV_FSILS_DEVICE_PROFILE=2 is not understood: use 1 or 0", "PROFILE that is neither 1 nor 0", false, before);
   expect_error({"SV_FSILS_DEVICE=host", "SV_FSILS_DEVICE_ID=0"}, "SV_FSILS_DEVICE_ID=0 cannot be honoured by the host back end, which has no devices",
-      "a device number for the host back end", false);
+      "a device number for the host back end", false, before);
   expect_error({"SV_FSILS_DEVICE=cuda", "SV_FSILS_DEVICE_REDUCE=serial"}, "SV_FSILS_DEVICE_REDUCE=serial cannot be honoured by the CUDA back end",
-      "the serial order of FSILS on a GPU", false);
+      "the serial order of FSILS on a GPU", false, before);
   for (const char* id : {"x", "-1", "1.5", "3 ", "99999999999"}) {
     expect_error({"SV_FSILS_DEVICE=cuda", std::string("SV_FSILS_DEVICE_ID=") + id}, std::string("SV_FSILS_DEVICE_ID=") + id
-        + " is not understood: use the number of a CUDA device, 0 or larger", "a device number that is not a number of a device", false);
+        + " is not understood: use the number of a CUDA device, 0 or larger", "a device number that is not a number of a device", false, before);
   }
 
   // 'cuda' in a program built without the CUDA back end. Whether this is
@@ -3577,10 +3633,10 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     }
     if (built.find("built without the CUDA back end") != std::string::npos) {
       expect_error({"SV_FSILS_DEVICE=cuda"}, "[fsils_dev cuda] this program was built without the CUDA back end: configure with -DSV_USE_CUDA=ON",
-          "cuda in a program built without the CUDA back end", true);
+          "cuda in a program built without the CUDA back end", true, after);
       expect_error({"SV_FSILS_DEVICE=cuda", "SV_FSILS_DEVICE_ID=0", "SV_FSILS_DEVICE_REDUCE=grid"},
           "[fsils_dev cuda] this program was built without the CUDA back end", "cuda with a device number and the order of a GPU, both accepted, "
-          "in a program built without the CUDA back end", true);
+          "in a program built without the CUDA back end", true, after);
     } else if (rank == 0) {
       not_run("[switches] cuda in a program built without the CUDA back end", "this program has the CUDA back end");
     }
@@ -3592,7 +3648,7 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     const int last = size - 1;
     const auto differ = [&](const std::string& variable, const std::vector<std::string>& mine, const std::string& here) {
       expect_error(mine, variable + " is not the same on every process (here: '" + here + "')|hand them to all of them (Open MPI: mpirun -x "
-          + variable + ")", variable + " differs between the processes", false);
+          + variable + ")", variable + " differs between the processes", false, after);
     };
     if (rank == 0) {
       differ("SV_FSILS_DEVICE", {on}, device);
@@ -3631,14 +3687,14 @@ void test_dispatch(const std::vector<Mesh>& meshes)
     // wrong, the others that another process stopped.
     if (rank == last) {
       expect_error({on, "SV_FSILS_DEVICE_ORTH=bogus"}, "SV_FSILS_DEVICE_ORTH=bogus is not understood: use cgs2 or mgs",
-          "a value the last process alone has and cannot read", false);
+          "a value the last process alone has and cannot read", false, before);
       expect_error({"SV_FSILS_DEVICE=bogus"}, "SV_FSILS_DEVICE=bogus is not understood: use off, host or cuda",
-          "a device the last process alone asks for and that does not exist, the others asking for none", false);
+          "a device the last process alone asks for and that does not exist, the others asking for none", false, before);
     } else {
       expect_error({on}, "another process could not read its SV_FSILS_DEVICE switches (see its message)",
-          "a value the last process alone has and cannot read", false);
+          "a value the last process alone has and cannot read", false, after);
       expect_error({}, "another process could not read its SV_FSILS_DEVICE switches (see its message)",
-          "a device the last process alone asks for and that does not exist, the others asking for none", false);
+          "a device the last process alone asks for and that does not exist, the others asking for none", false, after);
     }
   } else {
     not_run("[switches] switches that differ between the processes", "there is one process");

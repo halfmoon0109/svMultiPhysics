@@ -99,7 +99,9 @@ void finalize();
 
 // Runs fn. An exception that leaves it is written to stderr with the rank
 // of this process and thrown on with that text; the three functions above
-// do all their work through this one. A SolverError passes unchanged.
+// do all their work through this one. A SolverError passes unchanged. (A
+// process that cannot read its own switches writes that line earlier,
+// before it compares them with those of the others.)
 void guarded(const std::function<void()>& fn);
 
 //---------------------------------

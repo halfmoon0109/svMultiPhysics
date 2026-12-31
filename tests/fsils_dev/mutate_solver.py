@@ -394,10 +394,20 @@ M = [
  ('agree: a process that could not read its switches does not tell the others', S,
   "const int mine[nValues] = {problem.empty() ? 1 : 0,", "const int mine[nValues] = {1,"),
  ('agree: the process that could not read its switches blames another', S,
-  '  if (!problem.empty()) {\n    throw std::runtime_error(problem);\n  }\n  if (all[0] == 0) {\n'
+  '  if (!problem.empty()) {\n    throw SaidError(said);\n  }\n  if (all[0] == 0) {\n'
   '    throw std::runtime_error("another process could not read its SV_FSILS_DEVICE switches (see its message)");\n  }\n',
   '  if (all[0] == 0) {\n    throw std::runtime_error("another process could not read its SV_FSILS_DEVICE switches (see its message)");\n  }\n'
-  '  if (!problem.empty()) {\n    throw std::runtime_error(problem);\n  }\n'),
+  '  if (!problem.empty()) {\n    throw SaidError(said);\n  }\n'),
+ ('agree: a process that could not read its switches says so only after the others know', S,
+  '    say_stderr(said);\n  }\n  if (commu.nTasks > 1) {\n    MPI_Allreduce(local, all, 2 * nValues, MPI_INT, MPI_MIN, commu.comm);\n  }\n\n'
+  '  if (!problem.empty()) {\n    throw SaidError(said);\n',
+  '  }\n  if (commu.nTasks > 1) {\n    MPI_Allreduce(local, all, 2 * nValues, MPI_INT, MPI_MIN, commu.comm);\n  }\n\n'
+  '  if (!problem.empty()) {\n    say_stderr(said);\n    throw SaidError(said);\n'),
+ ('agree: the line of a process that could not read its switches is not written', S,
+  '    said = "[fsils_dev] " + process_name() + ": " + problem;\n    say_stderr(said);\n',
+  '    said = "[fsils_dev] " + process_name() + ": " + problem;\n'),
+ ('agree: the line of a process that could not read its switches does not name the process', S,
+  '    said = "[fsils_dev] " + process_name() + ": " + problem;\n', '    said = "[fsils_dev] " + problem;\n'),
  ('agree: the switches are not compared between the processes', S,
   "  if (commu.nTasks > 1) {\n    MPI_Allreduce(local, all,", "  if (false) {\n    MPI_Allreduce(local, all,"),
  ('agree: the largest value is taken for the smallest of the negatives without the sign', S,
@@ -470,7 +480,9 @@ M = [
   '  try {\n    std::fputs((line + "\\n").c_str(), stderr);\n  } catch (...) {\n    std::fputs(line.c_str(), stderr);\n'
   '    std::fputs("\\n", stderr);\n  }\n', '  std::fputs((line + "\\n").c_str(), stderr);\n'),
  ('guarded: an error of the linear system gets the name of the process', S,
-  "  } catch (const SolverError&) {\n    throw;\n  } catch (const std::exception& e) {", "  } catch (const std::exception& e) {"),
+  "  } catch (const SolverError&) {\n    throw;\n  } catch (const SaidError&) {", "  } catch (const SaidError&) {"),
+ ('guarded: an error that was said already is said again, with the name of the process once more', S,
+  "  } catch (const SaidError&) {\n    throw;\n  } catch (const std::exception& e) {", "  } catch (const std::exception& e) {"),
  ('process_name: the rank is one too large', S,
   'return "rank " + std::to_string(rank) + " of "', 'return "rank " + std::to_string(rank + 1) + " of "'),
  ('solve: what the device solver did is not reported to fsils_solve', S,

@@ -69,6 +69,18 @@ void say_stderr(const std::string& line) noexcept
   std::fflush(stderr);
 }
 
+//-----------
+// SaidError
+//-----------
+// An error whose line this process has written to stderr already;
+// guarded() passes it on as it is.
+//
+class SaidError : public std::runtime_error
+{
+  public:
+    explicit SaidError(const std::string& text) : std::runtime_error(text) {}
+};
+
 //-------
 // Timed
 //-------
@@ -1111,6 +1123,11 @@ Config read_config()
 // solve compares them. Every process ends here with an error, or none does:
 // 'problem' is why this process could not read its own switches, or "".
 //
+// A process with such a problem writes its line before the others can know
+// of it. They end with an error as soon as they do, and whatever launched
+// the processes may then stop this one before it has written the one line
+// that says what is wrong.
+//
 void agree(const Config& config, const std::string& problem, const FSILS_commuType& commu)
 {
   enum { nValues = 6 };
@@ -1128,12 +1145,18 @@ void agree(const Config& config, const std::string& problem, const FSILS_commuTy
     all[i] = local[i];
     all[nValues + i] = local[nValues + i];
   }
+
+  std::string said;
+  if (!problem.empty()) {
+    said = "[fsils_dev] " + process_name() + ": " + problem;
+    say_stderr(said);
+  }
   if (commu.nTasks > 1) {
     MPI_Allreduce(local, all, 2 * nValues, MPI_INT, MPI_MIN, commu.comm);
   }
 
   if (!problem.empty()) {
-    throw std::runtime_error(problem);
+    throw SaidError(said);
   }
   if (all[0] == 0) {
     throw std::runtime_error("another process could not read its SV_FSILS_DEVICE switches (see its message)");
@@ -1315,6 +1338,8 @@ void guarded(const std::function<void()>& fn)
   try {
     fn();
   } catch (const SolverError&) {
+    throw;
+  } catch (const SaidError&) {
     throw;
   } catch (const std::exception& e) {
     const std::string text = "[fsils_dev] " + process_name() + ": " + e.what();
