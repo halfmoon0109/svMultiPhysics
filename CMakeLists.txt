@@ -124,14 +124,12 @@ set(SV_APPLE_CMAKE_ARGS)
 set(SV_CUDA_CMAKE_ARGS)
 if(SV_USE_CUDA)
   # A setting that was not given with -D is taken from the environment
-  # variable CMake reads for it and kept in the cache, as CMake itself keeps
-  # it for a project that enables CUDA. This project does not enable CUDA;
-  # the inner project does, and it is configured while this one is built,
-  # possibly in another environment and again later, by make when a CMake
-  # file changed. A value CMake takes for false (OFF, 0 ...) counts as not
-  # given.
-  foreach(pair "CMAKE_CUDA_ARCHITECTURES=CUDAARCHS" "CMAKE_CUDA_COMPILER=CUDACXX" "CMAKE_CUDA_HOST_COMPILER=CUDAHOSTCXX"
-      "CMAKE_CUDA_FLAGS=CUDAFLAGS")
+  # variable CMake reads for it and kept in the cache of this project. This
+  # project does not enable CUDA; the inner project does, and it is
+  # configured while this one is built, possibly in another environment and
+  # again later, by make when a CMake file changed. A value CMake takes for
+  # false (OFF, 0 ...) counts as not given.
+  foreach(pair "CMAKE_CUDA_ARCHITECTURES=CUDAARCHS" "CMAKE_CUDA_HOST_COMPILER=CUDAHOSTCXX" "CMAKE_CUDA_FLAGS=CUDAFLAGS")
     string(REPLACE "=" ";" pair "${pair}")
     list(GET pair 0 var)
     list(GET pair 1 env)
@@ -139,6 +137,19 @@ if(SV_USE_CUDA)
       set(${var} "$ENV{${env}}" CACHE STRING "From the environment variable ${env} when this project was configured" FORCE)
     endif()
   endforeach()
+  # CUDACXX may name arguments after the compiler ("nvcc -ccbin g++-12").
+  # CMake keeps the two apart, the arguments in CMAKE_CUDA_COMPILER_ARG1,
+  # and takes a compiler together with arguments for the name of a program
+  # that does not exist: they are parted here as CMake parts them.
+  if(NOT CMAKE_CUDA_COMPILER AND NOT "$ENV{CUDACXX}" STREQUAL "")
+    get_filename_component(SV_CUDACXX_PROGRAM "$ENV{CUDACXX}" PROGRAM PROGRAM_ARGS SV_CUDACXX_ARGS)
+    if(NOT SV_CUDACXX_PROGRAM OR NOT EXISTS "${SV_CUDACXX_PROGRAM}")
+      message(FATAL_ERROR "The CUDA compiler named in the environment variable CUDACXX is not found: $ENV{CUDACXX}")
+    endif()
+    set(CMAKE_CUDA_COMPILER "${SV_CUDACXX_PROGRAM}" CACHE STRING "From the environment variable CUDACXX when this project was configured" FORCE)
+    set(CMAKE_CUDA_COMPILER_ARG1 "${SV_CUDACXX_ARGS}" CACHE STRING
+      "Arguments after the compiler in the environment variable CUDACXX when this project was configured" FORCE)
+  endif()
   # The compute capability the kernels are built for must be named (see
   # Code/CMakeLists.txt). The checks are repeated here so that they fail
   # when this project is configured and not later, in the middle of the
@@ -151,11 +162,57 @@ if(SV_USE_CUDA)
   if("${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "native" AND CMAKE_VERSION VERSION_LESS 3.24)
     message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES=native needs CMake 3.24 or later (this is CMake ${CMAKE_VERSION}). "
       "Name the compute capability of the GPUs the solver will run on: -DCMAKE_CUDA_ARCHITECTURES=<number> "
-      "(90 for H100 and GH200, 80 for A100).")
+      "(90 for H100 and GH200, 80 for A100). The value is kept in CMakeCache.txt: the environment variable CUDAARCHS "
+      "is read only where the build directory has none.")
   endif()
-  foreach(var CMAKE_CUDA_COMPILER CMAKE_CUDA_HOST_COMPILER CMAKE_CUDA_ARCHITECTURES CMAKE_CUDA_FLAGS)
-    if(DEFINED ${var} AND NOT "${${var}}" STREQUAL "")
-      list(APPEND SV_CUDA_CMAKE_ARGS "-D${var}:STRING=${${var}}")
+  # A compiler with arguments is handed on in two ways at once: as a list,
+  # the compiler first (the form CMake takes with -D), and with the
+  # arguments in CMAKE_CUDA_COMPILER_ARG1. The first time the inner project
+  # is configured, CMake up to 3.23 takes the arguments from the list only,
+  # and every later time all versions take them from the variable only
+  # (configure runs with 3.22.6 to 4.5.2). An argument that begins with -D
+  # cannot be an element of that list: ExternalProject would read it as the
+  # next setting.
+  set(SV_CUDA_COMPILER_LIST "${CMAKE_CUDA_COMPILER}")
+  set(SV_CUDA_COMPILER_ARG1 "")
+  if(SV_CUDA_COMPILER_LIST)
+    list(LENGTH SV_CUDA_COMPILER_LIST SV_CUDA_COMPILER_WORDS)
+    if(SV_CUDA_COMPILER_WORDS GREATER 1)
+      # Given with -D as a list: the arguments are its other elements.
+      set(SV_CUDA_COMPILER_ARGS "${SV_CUDA_COMPILER_LIST}")
+      list(REMOVE_AT SV_CUDA_COMPILER_ARGS 0)
+      string(REPLACE ";" " " SV_CUDA_COMPILER_ARG1 " ${SV_CUDA_COMPILER_ARGS}")
+    elseif(CMAKE_CUDA_COMPILER_ARG1)
+      set(SV_CUDA_COMPILER_ARG1 "${CMAKE_CUDA_COMPILER_ARG1}")
+      separate_arguments(SV_CUDA_COMPILER_ARGS NATIVE_COMMAND "${CMAKE_CUDA_COMPILER_ARG1}")
+      list(APPEND SV_CUDA_COMPILER_LIST ${SV_CUDA_COMPILER_ARGS})
+    else()
+      set(SV_CUDA_COMPILER_ARGS "")
+    endif()
+    foreach(arg IN LISTS SV_CUDA_COMPILER_ARGS)
+      if("${arg}" MATCHES "^-D")
+        message(FATAL_ERROR "The CUDA compiler is given with the argument ${arg}. An argument that begins with -D cannot "
+          "be handed to the inner project with the compiler: give definitions in CMAKE_CUDA_FLAGS (or the environment "
+          "variable CUDAFLAGS).")
+      endif()
+    endforeach()
+  endif()
+  # The settings reach the inner project through a file of set() commands
+  # that ExternalProject writes with each value between double quotes, as
+  # it is. A backslash, a double quote or a dollar sign in a value (flags
+  # with a quoted definition, say) gets the backslash that makes it itself
+  # there.
+  foreach(pair "CMAKE_CUDA_COMPILER=SV_CUDA_COMPILER_LIST" "CMAKE_CUDA_COMPILER_ARG1=SV_CUDA_COMPILER_ARG1"
+      "CMAKE_CUDA_HOST_COMPILER=CMAKE_CUDA_HOST_COMPILER" "CMAKE_CUDA_ARCHITECTURES=CMAKE_CUDA_ARCHITECTURES"
+      "CMAKE_CUDA_FLAGS=CMAKE_CUDA_FLAGS")
+    string(REPLACE "=" ";" pair "${pair}")
+    list(GET pair 0 var)
+    list(GET pair 1 from)
+    if(DEFINED ${from} AND NOT "${${from}}" STREQUAL "")
+      string(REPLACE "\\" "\\\\" value "${${from}}")
+      string(REPLACE "\"" "\\\"" value "${value}")
+      string(REPLACE "$" "\\$" value "${value}")
+      list(APPEND SV_CUDA_CMAKE_ARGS "-D${var}:STRING=${value}")
     endif()
   endforeach()
 endif()
