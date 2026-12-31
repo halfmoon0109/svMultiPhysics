@@ -70,11 +70,12 @@ namespace fsils_dev {
 // or if the device path does not cover this solve: the NS and BICGS
 // solvers, a number of unknowns per node other than 3 or 4, GMRES with a
 // Krylov space of dimension below 1, or coupled faces that cannot be put
-// on a device (a node that two of them update, faces with different
-// numbers of components or with none, arrays that do not have the sizes
-// FSILS gives them). Nothing was changed then, the caller runs the CPU
-// solver, and process 0 says so once per reason. A solver type FSILS does
-// not know is left to the caller without a word; fsils_solve reports it.
+// on a device (a node that two of them update or that one of them lists
+// twice, faces with different numbers of components or with none, arrays
+// that do not have the sizes FSILS gives them). Nothing was changed then,
+// the caller runs the CPU solver, and process 0 says so once per reason. A
+// solver type FSILS does not know is left to the caller without a word;
+// fsils_solve reports it.
 //
 // A request that cannot be honoured (an unknown value of a switch, 'cuda'
 // in a build without CUDA, no usable device) and any error of the device

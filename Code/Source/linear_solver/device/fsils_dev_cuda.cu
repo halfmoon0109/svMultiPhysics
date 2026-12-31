@@ -31,7 +31,8 @@ namespace fsils_dev {
 // cuda_check
 //------------
 // Every call into CUDA goes through here: a failure names the operation
-// of the interface, the call and its line. 'hint' is added unless the
+// of the interface, the call and the line where it was checked (the line
+// of the call itself, except in free()). 'hint' is added unless the
 // device simply has no memory left, which no earlier launch explains.
 //
 static void cuda_check(const cudaError_t err, const char* call, const int line, const char* what, const char* hint)
@@ -134,8 +135,11 @@ class CudaRuntime
     }
 
     // A kernel launched earlier may still use the block, and cudaFree is
-    // not documented to wait for it: wait first. The block is released
-    // also when the wait reports an error; that error is the one thrown.
+    // not documented to wait for it: wait first. cudaFree is called also
+    // when the wait reports an error, and the error of the wait is the one
+    // thrown. If cudaFree fails as well (after a fault in a kernel every
+    // later call does), the block stays allocated and that second error is
+    // not reported.
     void free(const DevBlock& block, const char* what)
     {
       const cudaError_t waited = cudaDeviceSynchronize();
